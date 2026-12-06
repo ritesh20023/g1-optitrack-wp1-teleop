@@ -1,0 +1,307 @@
+\appendix
+
+% =========================================================================
+% APPENDIX A: OPERATOR QUICK-REFERENCE RUNBOOK
+% =========================================================================
+\chapter{Operator Quick-Reference Runbook}
+\label{app:runbook}
+
+This runbook condenses the full setup and troubleshooting workflows from Chapters~3 and~\ref{ch:challenges} into a single-page benchside reference for starting, verifying, and shutting down the 120~Hz WP1 OptiTrack--ROS~2 pipeline at IROB.
+
+\section{Five-Minute Cold-Start Sequence}
+Execute the following steps in strict order before recording optical telemetry or connecting the powered Unitree~G1:
+
+\begin{enumerate}
+    \item \textbf{Windows Host -- Motive~2.2 Pre-Flight:}
+    \begin{itemize}
+        \item Launch OptiTrack Motive~2.2 and load the calibrated 8-camera arena profile (mean calibration residual $\le 1.00\text{ mm}$, frame rate locked to \textbf{120~Hz}, camera exposure \textbf{250~$\mu$s}).
+        \item Open the \textbf{Data Streaming} pane and confirm: \textbf{Broadcast Frame Data = ON}, \textbf{Transmission Type = Unicast}, \textbf{Local Interface = \texttt{10.8.9.191}}, \textbf{Up Axis = Z-Up}, \textbf{Rigid Bodies = ON}, and \textbf{Command/Data Ports = 1510 / 1511}.
+        \item Verify all four rigid-body assets (\texttt{Front} [4], \texttt{Head\_marker} [4], \texttt{Left\_hand} [3], \texttt{Right\_hand} [3]; 14 markers total) show solid green tracking with zero ghost markers.
+    \end{itemize}
+    \item \textbf{WSL2 Terminal 1 -- Start NatNet Bridge:}
+    \begin{lstlisting}[language=bash, breaklines=true]
+wp1_bridge
+# Expected 1 Hz status: 4/4 active bodies | ~120.0 Hz | 0 drops
+    \end{lstlisting}
+    \item \textbf{WSL2 Terminal 2 -- Verify Topics, Rate, and QoS:}
+    \begin{lstlisting}[language=bash, breaklines=true]
+ros2 topic list | grep optitrack
+ros2 topic hz /optitrack/Front/pose
+# Target: average rate ~120.0 Hz, std dev < 0.002 s
+    \end{lstlisting}
+    \item \textbf{WSL2 Terminal 3 -- Visual Frame Check (RViz2):}
+    \begin{lstlisting}[language=bash, breaklines=true]
+rviz_wp1
+# Confirm Fixed Frame = optitrack_world, all 4 TF axes move live,
+# and +Z points vertically upward (Front ~1.02 m, Head ~1.35 m).
+    \end{lstlisting}
+    \item \textbf{Record Benchmark Run (Optional 30-Second P1 Verification):}
+    \begin{lstlisting}[language=bash, breaklines=true]
+cd ~/wp1_natnet
+python3 wp1_instrument_bench.py --tag static_check --duration 30.0 \
+    --out /mnt/c/Users/Mollia\ Lab/Downloads/wp1_data
+    \end{lstlisting}
+\end{enumerate}
+
+\section{Rapid Fault-Triage Matrix}
+Table~\ref{tab:fault_triage} maps the six most frequent runtime failure modes directly to single-command diagnostics and verified fixes.
+
+\begin{table}[ht!]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.24}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{3.0cm} >{\raggedright\arraybackslash}p{4.4cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Observed Symptom} & \textbf{Instant Diagnostic Command} & \textbf{Immediate Corrective Action} \\
+\midrule
+Bridge connects, 0 frames received & {\scriptsize\texttt{ping -c 2 10.8.9.191}} & Switch Motive streaming to \textbf{Unicast}; allow UDP 1510/1511 through Windows Defender Firewall. \\
+Topic exists, \texttt{hz} prints nothing & {\scriptsize\texttt{ros2 topic info /\allowbreak optitrack/\allowbreak Front/\allowbreak pose -v}} & QoS mismatch: set subscriber / RViz2 / \texttt{ros2 bag} reliability to \texttt{BEST\_EFFORT}. \\
+Robot appears sideways in RViz2 & {\scriptsize\texttt{ros2 topic echo /\allowbreak optitrack/\allowbreak Front/\allowbreak pose --once}} & Motive reset to Y-Up: change \textbf{Data Streaming $\rightarrow$ Up Axis} back to \textbf{Z-Up} (no Python flip). \\
+Stalls $> 15\text{ ms}$ during logging & Check {\scriptsize\texttt{dt\_max\_ms}} in {\scriptsize\texttt{\_summary.json}} & Never flush CSV row-by-row to \texttt{/mnt/c/}; always use RAM-buffered \texttt{wp1\_\allowbreak instrument\_\allowbreak bench.py}. \\
+Wrist poses jump $\approx 475\text{ mm}$ & Inspect $d_{LR}$ separation in CSV & 3-marker occlusion swap: enable \texttt{DualWristSafetyGate} (Ch.~\ref{ch:roadmap}) and keep robot inside $r \le 1.5\text{ m}$. \\
+G1 \texttt{/lowstate} not visible in WSL2 & {\scriptsize\texttt{ping -c 3 192.168.123.161}} & Enable \texttt{networkingMode=\allowbreak mirrored} in \texttt{.wslconfig} and export \texttt{CYCLONEDDS\_URI} (Ch.~\ref{ch:roadmap}). \\
+\bottomrule
+\end{tabularx}
+\caption{Benchside rapid fault-triage lookup table for WP1 and Phase~P2 operations.}
+\label{tab:fault_triage}
+\end{table}
+
+\section{Clean Shutdown and Data Archival}
+\begin{enumerate}
+    \item Stop active loggers or \texttt{ros2 bag record} sessions cleanly with \texttt{Ctrl+C} and wait for the final RAM-to-disk flush confirmation line before closing the terminal.
+    \item Terminate \texttt{rviz\_wp1} and \texttt{wp1\_bridge} with \texttt{Ctrl+C}.
+    \item Verify that both \texttt{.csv} and \texttt{\_summary.json} files exist and are non-empty inside \texttt{Downloads\textbackslash wp1\_data} before powering down the Motive workstation.
+\end{enumerate}
+
+% =========================================================================
+% APPENDIX B: DATA DICTIONARY & ARCHIVED ARTIFACT MANIFEST
+% =========================================================================
+\chapter{Telemetry Data Dictionary and Artifact Manifest}
+\label{app:data_dict}
+
+All empirical tables and figures in Chapter~\ref{ch:results} are fully reproducible from the immutable raw datasets archived in \texttt{Downloads\textbackslash wp1\_data} and the repository \texttt{figures/} directory.
+
+\section{Archived Dataset and Figure Manifest}
+Table~\ref{tab:artifact_manifest} inventories every verified raw capture, summary report, and compiled visualization delivered with WP1.
+
+\begin{table}[ht!]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{5.2cm} >{\centering\arraybackslash}p{2.3cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Archived Filename} & \textbf{Records / Scope} & \textbf{Verification Role} \\
+\midrule
+{\scriptsize\texttt{wp1\_\allowbreak static\_\allowbreak clean\_\allowbreak 20261127\_\allowbreak 144412.csv}} & 14,472 rows & 30~s stationary capture (3,618/body); noise floor \& resting spans. \\
+{\scriptsize\texttt{wp1\_\allowbreak static\_\allowbreak clean\_\allowbreak 20261127\_\allowbreak 144412\_\allowbreak summary.json}} & 4 bodies, 4 pairs & Automated KPI summary for \texttt{static\_clean}. \\
+{\scriptsize\texttt{wp1\_\allowbreak dynamic\_\allowbreak disturbed\_\allowbreak 20261127\_\allowbreak 145234.csv}} & 14,499 rows & 30~s dynamic excitation (3,625/body, 3,624 R\_hand); safety-gate input. \\
+{\scriptsize\texttt{wp1\_\allowbreak dynamic\_\allowbreak disturbed\_\allowbreak 20261127\_\allowbreak 145234\_\allowbreak summary.json}} & 4 bodies, 4 pairs & Automated KPI summary for \texttt{dynamic\_disturbed}. \\
+{\scriptsize\texttt{PM\_001.csv}--\texttt{PM\_008.csv}, \texttt{lowzone.csv}, \texttt{take*.csv}} & 7,954 frames & 10-zone static arena sweep spanning $3.39 \times 2.96 \times 1.54\text{ m}$. \\
+{\scriptsize\texttt{figures/\allowbreak p1\_\allowbreak timing\_\allowbreak jitter.jpg}} & Fig.~\ref{fig:timing_jitter} & Inter-frame arrival time-series and 4--15~ms distribution histogram. \\
+{\scriptsize\texttt{figures/\allowbreak p1\_\allowbreak static\_\allowbreak noise.jpg}} & Fig.~\ref{fig:static_noise} & Static 3D positional and geodesic rotational noise over 30~s. \\
+{\scriptsize\texttt{figures/\allowbreak p1\_\allowbreak torso\_\allowbreak baseline.jpg}} & Fig.~\ref{fig:torso_baseline} & Rigid \texttt{Front} $\leftrightarrow$ \texttt{Head\_marker} baseline under static and dynamic loads. \\
+{\scriptsize\texttt{figures/\allowbreak p1\_\allowbreak dynamic\_\allowbreak safety\_\allowbreak gate.png}} & Ch.~\ref{ch:results} & Inter-wrist collisions and two-stage safety-gate step clamping. \\
+{\scriptsize\texttt{figures/\allowbreak capture\_\allowbreak volume\_\allowbreak precision.jpg}} & Fig.~\ref{fig:capture_volume_heatmap} & 3D capture volume sample scatter and interpolated floor heatmap. \\
+\bottomrule
+\end{tabularx}
+\caption{Complete manifest of verified WP1 raw datasets, JSON summaries, and compiled figures.}
+\label{tab:artifact_manifest}
+\end{table}
+
+\section{Raw Telemetry CSV Column Specification}
+Table~\ref{tab:csv_dictionary} specifies the exact schema written by \texttt{wp1\_instrument\_bench.py}.
+
+\begin{table}[ht!]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.22}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{2.3cm} >{\centering\arraybackslash}p{1.6cm} >{\centering\arraybackslash}p{1.7cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Column} & \textbf{Data Type} & \textbf{Unit / Frame} & \textbf{Definition and Downstream Usage} \\
+\midrule
+\texttt{body} & \texttt{string} & Asset ID & Canonical Motive rigid-body name: \texttt{Front}, \texttt{Head\_marker}, \texttt{Left\_hand}, or \texttt{Right\_hand}. \\
+\texttt{rx\_mono\_s} & \texttt{float64} & seconds & Monotonic \texttt{time.perf\_counter()} sampled on callback entry; used for $\Delta t$ jitter and stall metrics. \\
+\texttt{stamp\_ns} & \texttt{int64} & nanoseconds & Shared ROS~2 header stamp assigned per Motive frame; primary inner-join key for inter-body baselines. \\
+\texttt{x, y, z} & \texttt{float64} & meters & 3D centroid position in \texttt{optitrack\_world} (right-handed Z-Up, \texttt{REP-103}). \\
+\texttt{qx, qy, qz, qw} & \texttt{float64} & unitless & Unit quaternion orientation ($\|\mathbf{q}\|_2 = 1$); hemisphere-aligned prior to geodesic RMS calculation. \\
+\bottomrule
+\end{tabularx}
+\caption{Column-by-column data dictionary for archived WP1 raw telemetry CSV files.}
+\label{tab:csv_dictionary}
+\end{table}
+
+\section{Reference JSON Summary Schema}
+The listing below documents the exact machine-readable JSON structure generated post-capture by \texttt{wp1\_instrument\_bench.py} (showing the verified \texttt{Front} rigid-body block and the rigid torso-to-head baseline from \texttt{static\_clean}):
+
+\begin{lstlisting}[breaklines=true, caption={Verified JSON summary output structure (\texttt{static\_clean} benchmark run).}]
+{
+  "tag": "static_clean",
+  "duration_s": 30.0,
+  "calibration_residual_mm": 0.90,
+  "bodies": {
+    "Front": {
+      "n": 3618,
+      "rate_hz": 119.86,
+      "dropped_frames": 0,
+      "dt_mean_ms": 8.343,
+      "dt_std_ms": 0.896,
+      "dt_p95_ms": 8.765,
+      "dt_p99_ms": 9.010,
+      "dt_max_ms": 54.424,
+      "pos_rms_3d_mm": 0.0143,
+      "pos_std_xyz_mm": [0.0074, 0.0080, 0.0093],
+      "rot_rms_deg": 0.0121,
+      "mean_z_m": 1.0180
+    }
+  },
+  "baselines_mm": {
+    "Front_to_Head_marker": {
+      "n": 3618,
+      "mean_mm": 353.749,
+      "std_mm": 0.0319,
+      "p99_dev_mm": 0.213
+    }
+  }
+}
+\end{lstlisting}
+
+% =========================================================================
+% APPENDIX C: ENVIRONMENT CONFIGURATION & ANALYSIS SOURCE LISTINGS
+% =========================================================================
+\chapter{Environment Configuration and Offline Verification Scripts}
+\label{app:code}
+
+This appendix archives the persistent WSL2 operator shell aliases, the offline P1 forensic verifier, and the 10-zone arena spatial heatmap script used to reproduce the percentile jitter, tail-error, occlusion-hold, and safety-gate statistics reported in Chapter~\ref{ch:results}.
+
+\section{WSL2 Operator Shell Aliases}
+Appending the following block to \texttt{\textasciitilde/.bashrc} inside Ubuntu~22.04 on WSL2 provides deterministic single-command launches across terminals:
+
+\begin{lstlisting}[language=bash, breaklines=true, caption={Persistent ROS~2 Humble and WP1 operator aliases in \texttt{\textasciitilde/.bashrc}.}]
+# --- ROS 2 Humble & WP1 OptiTrack Instrumentation Environment ---
+source /opt/ros/humble/setup.bash
+export ROS_DOMAIN_ID=0
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+
+# Single-command WP1 runtime aliases
+alias wp1_bridge='cd ~/wp1_natnet && python3 natnet_ros2_bridge.py --server 10.8.9.191'
+alias rviz_wp1='rviz2 -d ~/wp1_natnet/wp1_view.rviz'
+alias wp1_hz='ros2 topic hz /optitrack/Front/pose'
+alias wp1_bench_static='cd ~/wp1_natnet && python3 wp1_instrument_bench.py --tag static_clean --duration 30.0'
+alias wp1_bench_dyn='cd ~/wp1_natnet && python3 wp1_instrument_bench.py --tag dynamic_disturbed --duration 30.0'
+\end{lstlisting}
+
+\section{Offline P1 Characterization and Forensics Script}
+The standalone Python utility below reproduces the exact Chapter~\ref{ch:results} percentile timing quantiles, static single-camera flicker counts, exact zero-step occlusion-hold percentages, and inter-wrist collision windows directly from any archived WP1 CSV:
+
+\begin{lstlisting}[language=Python, breaklines=true, caption={Reproducible offline WP1 forensic metrics verifier (\texttt{verify\_p1\_metrics.py}).}]
+import sys
+import numpy as np
+import pandas as pd
+
+BODIES = ("Front", "Head_marker", "Left_hand", "Right_hand")
+
+def analyze_csv(csv_path: str):
+    df = pd.read_csv(csv_path)
+    print(f"=== WP1 Verification Report: {csv_path} ===")
+
+    for b in BODIES:
+        sub = df[df["body"] == b].sort_values("rx_mono_s").reset_index(drop=True)
+        t = sub["rx_mono_s"].values
+        dt_ms = np.diff(t) * 1000.0
+        pos = sub[["x", "y", "z"]].values
+        steps_mm = np.linalg.norm(np.diff(pos, axis=0), axis=1) * 1000.0
+
+        # 3D positional dispersion around run centroid
+        err_mm = np.linalg.norm(pos - pos.mean(axis=0), axis=1) * 1000.0
+        rms_mm = float(np.sqrt(np.mean(err_mm ** 2)))
+
+        # Quaternion hemisphere-aligned geodesic angular RMS
+        q = sub[["qx", "qy", "qz", "qw"]].values
+        q_al = np.where(np.sum(q * q[0], axis=1)[:, None] < 0.0, -q, q)
+        q_mean = q_al.mean(axis=0)
+        q_mean /= np.linalg.norm(q_mean)
+        dot = np.clip(np.abs(np.sum(q_al * q_mean, axis=1)), 0.0, 1.0)
+        ang_deg = np.degrees(2.0 * np.arccos(dot))
+        rot_rms = float(np.sqrt(np.mean(ang_deg ** 2)))
+
+        rate_hz = (len(t) - 1) / (t[-1] - t[0])
+        stalls = int(np.sum(dt_ms > 15.0))
+        frozen_pct = 100.0 * float(np.mean(steps_mm == 0.0))
+        jumps_100 = int(np.sum(steps_mm > 100.0))
+
+        print(
+            f"{b:12s} | n={len(sub):4d} | {rate_hz:6.2f} Hz | "
+            f"dt_p99={np.percentile(dt_ms, 99):5.2f} ms (stalls={stalls}) | "
+            f"3D_RMS={rms_mm:6.4f} mm | Rot_RMS={rot_rms:6.4f} deg | "
+            f"frozen={frozen_pct:5.2f}% | jumps>100mm={jumps_100}"
+        )
+
+    # Inter-wrist collision check (synchronized via stamp_ns)
+    lh = df[df["body"] == "Left_hand"][["stamp_ns", "x", "y", "z"]]
+    rh = df[df["body"] == "Right_hand"][["stamp_ns", "x", "y", "z"]]
+    m = pd.merge(lh, rh, on="stamp_ns", suffixes=("_l", "_r"))
+    d_lr = np.linalg.norm(
+        m[["x_l", "y_l", "z_l"]].values - m[["x_r", "y_r", "z_r"]].values, axis=1
+    ) * 1000.0
+    print(
+        f"Left<->Right | n={len(m)} | mean={d_lr.mean():.2f} mm | "
+        f"min={d_lr.min():.2f} mm | collisions(<80mm)={int(np.sum(d_lr < 80.0))}"
+    )
+
+if __name__ == "__main__":
+    analyze_csv(sys.argv[1])
+\end{lstlisting}
+
+\section{Arena 10-Zone Spatial Precision Heatmap Generator}
+The script below ingests the 10 static Motive CSV takes recorded across the IROB arena, computes per-zone mean triangulation error and positional jitter, evaluates radial and elevation correlations, and exports the publication heatmap (\texttt{capture\_volume\_precision.pdf} / \texttt{.jpg}) used in Chapter~\ref{ch:results}:
+
+\begin{lstlisting}[language=Python, breaklines=true, caption={10-zone arena spatial precision heatmap pipeline (\texttt{plot\_heatmap.py}).}]
+import glob
+import os
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from scipy.interpolate import griddata
+
+def build_arena_heatmap(data_dir: str, out_prefix: str = "capture_volume_precision"):
+    records = []
+    for path in sorted(glob.glob(os.path.join(data_dir, "*.csv"))):
+        # Parse Motive CSV export (skip 6-row metadata header)
+        df = pd.read_csv(path, skiprows=6)
+        x = pd.to_numeric(df.iloc[:, 2], errors="coerce").dropna().values
+        y = pd.to_numeric(df.iloc[:, 3], errors="coerce").dropna().values
+        z = pd.to_numeric(df.iloc[:, 4], errors="coerce").dropna().values
+        err = pd.to_numeric(df.iloc[:, -1], errors="coerce").dropna().values * 1000.0
+        pos = np.column_stack([x[:len(err)], y[:len(err)], z[:len(err)]])
+        jitter_mm = float(np.std(np.linalg.norm(pos - pos.mean(axis=0), axis=1)) * 1000.0)
+        records.append({
+            "zone": os.path.basename(path),
+            "x": float(pos[:, 0].mean()),
+            "height": float(pos[:, 1].mean()),
+            "z": float(pos[:, 2].mean()),
+            "err_mm": float(err.mean()),
+            "jitter_mm": jitter_mm,
+            "frames": int(len(pos)),
+        })
+
+    da = pd.DataFrame(records)
+    da["r_floor"] = np.hypot(da["x"], da["z"])
+    print(f"Core (r<=1.5m) mean error: {da[da.r_floor <= 1.5].err_mm.mean():.3f} mm")
+    print(f"Perimeter mean error:      {da[da.r_floor > 1.5].err_mm.mean():.3f} mm")
+
+    # Interpolated top-down floor grid
+    gx, gz = np.mgrid[da.x.min():da.x.max():150j, da.z.min():da.z.max():150j]
+    grid_err = griddata((da.x, da.z), da.err_mm, (gx, gz), method="cubic")
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5.2))
+    sc = ax1.scatter(da.x, da.height, c=da.err_mm, s=90, cmap="viridis_r")
+    ax1.set(title="Elevation vs. Marker Error", xlabel="X (m)", ylabel="Height (m)")
+    im = ax2.contourf(gx, gz, grid_err, levels=20, cmap="viridis_r")
+    ax2.scatter(da.x, da.z, c="white", edgecolor="black", s=55)
+    ax2.set(title="Interpolated Floor Precision Heatmap", xlabel="X (m)", ylabel="Z (m)")
+    fig.colorbar(im, ax=ax2, label="Mean Marker Error (mm)")
+    plt.tight_layout()
+    plt.savefig(f"{out_prefix}.pdf", bbox_inches="tight")
+    plt.savefig(f"{out_prefix}.jpg", dpi=200, bbox_inches="tight")
+    print(f"Exported {out_prefix}.pdf and {out_prefix}.jpg")
+\end{lstlisting}

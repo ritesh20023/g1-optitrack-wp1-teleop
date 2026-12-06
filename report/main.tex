@@ -1,0 +1,168 @@
+\documentclass[11pt,a4paper]{report}
+
+% --- Packages ---
+\usepackage[a4paper, margin=2.5cm, headheight=14pt]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{amsmath, amssymb}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{listings}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{tikz}
+\usetikzlibrary{shapes.geometric, arrows.meta, positioning, fit, backgrounds}
+
+% --- Colors & Hyperlinks ---
+\definecolor{irobBlue}{RGB}{20, 65, 115}
+\definecolor{codeBg}{RGB}{246, 248, 250}
+\definecolor{codeGray}{RGB}{110, 118, 129}
+\definecolor{codeBlue}{RGB}{0, 92, 197}
+\definecolor{codeGreen}{RGB}{34, 134, 58}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=irobBlue,
+    urlcolor=codeBlue,
+    citecolor=irobBlue,
+    pdftitle={WP1 Optical Instrumentation and ROS 2 Pipeline for Unitree G1 Teleoperation},
+    pdfauthor={Ritesh Raj}
+}
+
+% --- Header & Footer ---
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\textcolor{codeGray}{Unitree G1 Teleoperation --- WP1 Technical Report \& Handover Manual}}
+\fancyhead[R]{\small\textcolor{codeGray}{IROB, Óbuda University}}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+% --- Code Listing Style ---
+\lstset{
+    backgroundcolor=\color{codeBg},
+    basicstyle=\ttfamily\footnotesize,
+    breaklines=true,
+    captionpos=b,
+    commentstyle=\color{codeGreen},
+    keywordstyle=\color{codeBlue}\bfseries,
+    numbers=left,
+    numbersep=8pt,
+    numberstyle=\tiny\color{codeGray},
+    frame=single,
+    rulecolor=\color{black!15},
+    tabsize=4,
+    showstringspaces=false
+}
+
+% --- Chapter Title Formatting ---
+\titleformat{\chapter}[display]
+  {\normalfont\huge\bfseries\color{irobBlue}}
+  {\chaptertitlename\ \thechapter}{12pt}{\Huge}
+\titlespacing*{\chapter}{0pt}{-20pt}{25pt}
+
+\begin{document}
+
+% =========================================================================
+% TITLE PAGE
+% =========================================================================
+\begin{titlepage}
+    \centering
+    \vspace*{1.2cm}
+    {\Large\textsc{Óbuda University}}\\[0.3cm]
+    {\large\textsc{Antal Bejczy Center for Intelligent Robotics (IROB)}}\\[1.8cm]
+
+    \rule{\linewidth}{0.8pt}\\[0.5cm]
+    {\Huge\bfseries\color{irobBlue} Precision Optical Instrumentation and ROS~2 Telemetry Pipeline for Unitree G1 Whole-Body Teleoperation}\\[0.4cm]
+    {\Large\textit{Work Package 1 (WP1) Final Technical Report \& Zero-to-One Operational Handover Manual}}\\[0.5cm]
+    \rule{\linewidth}{0.8pt}\\[2.0cm]
+
+    \begin{tabular}{rl}
+        \textbf{Author:} & Ritesh Raj \\
+        \textbf{Role:} & Robotics Research Trainee (IROB) \\
+        \textbf{Supervisor:} & Prof.\ Dr.\ Péter Galambos \\
+        \textbf{Traineeship Period:} & September 1, 2026 -- November 29, 2026 \\
+        % TODO: Replace ritesh20023 with your actual GitHub username
+        \textbf{Repository:} & \texttt{https://github.com/ritesh20023/g1-optitrack-wp1-teleop} \\
+        \textbf{Submission Date:} & December 2026
+    \end{tabular}
+
+    \vfill
+    {\small Budapest, Hungary}
+\end{titlepage}
+
+% =========================================================================
+% ABSTRACT
+% =========================================================================
+\pagenumbering{roman}
+\chapter*{Abstract}
+\addcontentsline{toc}{chapter}{Abstract}
+
+Whole-body teleoperation of humanoid robots such as the Unitree G1 requires a deterministic, low-latency, and spatially calibrated motion-capture backbone before closed-loop retargeting or operator-in-the-loop control can be evaluated. This report documents the design, implementation, debugging, and experimental characterization of the Work Package~1 (WP1) optical instrumentation pipeline developed at the Antal Bejczy Center for Intelligent Robotics (IROB), Óbuda University.
+
+The delivered system bridges an 8-camera OptiTrack Motive~2.2 array (NatNet SDK~4.5.1, Unicast at 120~Hz, Z-Up) into ROS~2 Humble running on Ubuntu under WSL2 via a custom non-blocking, multi-threaded Python bridge (\texttt{natnet\_ros2\_bridge.py}) configured with \texttt{BEST\_EFFORT} Quality of Service (QoS). Four physical rigid bodies mounted on the Unitree G1---\texttt{Front} (ID~1015), \texttt{Head\_marker} (ID~1016), \texttt{Left\_hand} (ID~1017), and \texttt{Right\_hand} (ID~1018)---are streamed to clean ROS~2 topics with zero dropped frames. To eliminate runtime disk I/O jitter, a RAM-buffered benchmarking tool (\texttt{wp1\_instrument\_bench.py}) was built to capture synchronized raw CSV logs and JSON summaries directly to Windows storage.
+
+Experimental characterization across static ($n = 3{,}618$ samples/body) and dynamic ($n = 3{,}625$ samples/body) 30-second captures confirms a 119.86--120.09~Hz transport rate, a 99th-percentile static inter-frame interval of 9.01--9.19~ms, a sub-0.1~mm static 3D position noise floor ($0.013\text{--}0.060\text{ mm}$ RMS), and sub-millimeter torso baseline rigidity under dynamic disturbance ($354.41 \pm 0.707\text{ mm}$). Because the physical Unitree G1 remained unpowered during the final phase of the traineeship, this document is structured as a complete zero-to-one handover manual: any incoming researcher can reproduce the full optical stack from scratch, understand every hardware/software issue resolved to date, and immediately execute the remaining Umeyama spatial calibration ($T_{B,RB}$) and hand-tap cross-correlation latency tests once \texttt{/lowstate} is online.
+
+% =========================================================================
+% EXECUTIVE SUMMARY
+% =========================================================================
+\chapter*{Executive Summary}
+\addcontentsline{toc}{chapter}{Executive Summary}
+
+This report serves two purposes: (1) to provide a quantitative engineering record of all Work Package~1 (WP1) deliverables completed during the traineeship, and (2) to act as a self-contained operational manual enabling any lab member to resume the Unitree G1 teleoperation pipeline without prior knowledge of the setup.
+
+\section*{Key Verified Deliverables}
+\begin{table}[ht!]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{3.4cm} >{\raggedright\arraybackslash}p{5.1cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Subsystem} & \textbf{Verified Metric} & \textbf{Artifact / Evidence} \\
+\midrule
+NatNet--ROS~2 Bridge & 119.86--120.09~Hz, 0 drops & {\scriptsize\texttt{natnet\_\allowbreak ros2\_\allowbreak bridge.py}}, {\scriptsize\texttt{run\_\allowbreak natnet.sh}} \\
+Static Transport Jitter & $\Delta t = 8.343\text{ ms}$ (p99: 9.01--9.19~ms) & {\scriptsize\texttt{wp1\_\allowbreak static\_\allowbreak clean\_\allowbreak 20261127\_\allowbreak 144412.csv}} \\
+Dynamic Transport Jitter & $\Delta t = 8.327\text{ ms}$ (max: 13.47~ms, 0 stalls) & {\scriptsize\texttt{wp1\_\allowbreak dynamic\_\allowbreak disturbed\_\allowbreak 20261127\_\allowbreak 145234.csv}} \\
+Static 3D Noise Floor & 0.013--0.060~mm RMS / 0.011--0.171$^\circ$ & Verified across all 4 rigid bodies \\
+Torso Baseline Rigidity & $353.75 \pm 0.032\text{ mm}$ (static); $\pm 0.707\text{ mm}$ (dyn.) & Synchronized {\scriptsize\texttt{Front}} $\leftrightarrow$ {\scriptsize\texttt{Head\_\allowbreak marker}} \\
+Operational Handover & 1-command launch \& auto-Windows export & {\scriptsize\texttt{g1\_\allowbreak optitrack\_\allowbreak runbook.md}}, GitHub repo \\
+\bottomrule
+\end{tabularx}
+\caption{Summary of completed and experimentally verified WP1 deliverables.}
+\end{table}
+
+\section*{Scope Boundary \& Immediate Continuation Path}
+All optical, network, ROS~2, and benchmarking layers are complete, verified, and packaged in a standalone GitHub repository. The only remaining WP1 tasks---Umeyama spatial calibration ($T_{B,RB}$) and end-to-end hand-tap cross-correlation latency testing---strictly require live joint-state feedback (\texttt{/lowstate}) from a powered Unitree G1. Chapter~7 provides the exact commands, CycloneDDS configuration, and offline calibration script template required to complete those two tests in a single lab session once the robot is powered on.
+
+% =========================================================================
+% TABLE OF CONTENTS & LISTS
+% =========================================================================
+\tableofcontents
+\listoffigures
+\listoftables
+
+\clearpage
+\pagenumbering{arabic}
+
+% =========================================================================
+% CHAPTERS
+% =========================================================================
+\include{chapters/ch01_intro}
+\include{chapters/ch02_architecture}
+\include{chapters/ch03_onboarding}
+\include{chapters/ch04_software}
+\include{chapters/ch05_challenges}
+\include{chapters/ch06_results}
+\include{chapters/ch07_roadmap}
+\include{chapters/appendices}
+
+\end{document}

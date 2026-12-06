@@ -1,0 +1,191 @@
+\chapter{System Architecture and Hardware-Software Stack}
+\label{ch:arch}
+
+\section{End-to-End Dataflow}
+The WP1 pipeline bridges a Windows-hosted OptiTrack motion-capture system into a ROS~2 Humble environment running inside Ubuntu on WSL2. Figure~\ref{fig:sys_arch} shows the complete signal path from the 8-camera infrared array to the ROS~2 pose topics, the RAM-buffered benchmark logger, and the downstream Unitree G1 / Meta Quest~3 consumers.
+
+\begin{figure}[ht!]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+    node distance=1.1cm and 1.4cm,
+    box/.style={rectangle, draw=irobBlue, thick, fill=codeBg, rounded corners=3pt, text width=4.4cm, align=center, minimum height=1.35cm, inner sep=6pt, font=\small},
+    hw/.style={rectangle, draw=black!70, thick, fill=orange!10, rounded corners=3pt, text width=4.4cm, align=center, minimum height=1.35cm, inner sep=6pt, font=\small},
+    future/.style={rectangle, draw=codeGray, dashed, thick, fill=gray!8, rounded corners=3pt, text width=4.4cm, align=center, minimum height=1.35cm, inner sep=6pt, font=\small},
+    arrow/.style={-{Stealth[length=2.5mm]}, thick, draw=irobBlue},
+    darrow/.style={-{Stealth[length=2.5mm]}, thick, dashed, draw=codeGray}
+]
+
+% Nodes
+\node[hw] (cams) {\textbf{OptiTrack Arena}\\8 IR Cameras (120~Hz)\\14 Passive Markers};
+\node[box, right=of cams] (motive) {\textbf{Motive 2.2 (Win)}\\Rigid-Body Solver\\NatNet 4.5.1 Unicast\\{\footnotesize\texttt{10.8.9.191}}};
+\node[box, right=of motive] (bridge) {\textbf{NatNet--ROS 2 Bridge}\\Ubuntu WSL2 / Python\\{\footnotesize\texttt{natnet\_ros2\_bridge.py}}\\Non-blocking Thread};
+
+\node[box, below=1.2cm of bridge] (topics) {\textbf{ROS 2 Humble Topics}\\{\footnotesize\texttt{/optitrack/<name>/pose}}\\QoS: {\footnotesize\texttt{BEST\_EFFORT}}\\4 Named Rigid Bodies};
+
+\node[box, left=of topics] (bench) {\textbf{WP1 Benchmark}\\{\footnotesize\texttt{wp1\_instrument\_bench.py}}\\RAM-Buffered Logger\\CSV + JSON Export};
+\node[box, left=of bench] (winfs) {\textbf{Windows Storage}\\{\footnotesize\texttt{Downloads/wp1\_data}}\\Offline Analysis \& Plots};
+
+\node[future, below=1.2cm of topics] (g1) {\textbf{Unitree G1 / Quest 3}\\CycloneDDS ({\footnotesize\texttt{/lowstate}})\\Umeyama $T_{B,RB}$ \& Sync\\(Next Phase)};
+
+% Arrows
+\draw[arrow] (cams) -- node[above, font=\scriptsize]{USB/PoE} (motive);
+\draw[arrow] (motive) -- node[above, font=\scriptsize]{UDP 120~Hz} (bridge);
+\draw[arrow] (bridge) -- node[right, font=\scriptsize]{119.9~Hz} (topics);
+\draw[arrow] (topics) -- node[above, font=\scriptsize]{Sub} (bench);
+\draw[arrow] (bench) -- node[above, font=\scriptsize]{Post-run} (winfs);
+\draw[darrow] (topics) -- node[right, font=\scriptsize]{Teleop / Calib} (g1);
+
+% Background grouping boxes
+\begin{scope}[on background layer]
+    \node[draw=black!30, dashed, rounded corners=5pt, inner sep=10pt, fit=(cams)(motive), label={[font=\scriptsize\bfseries, text=black!60]above:Windows Optical Host}] {};
+    \node[draw=irobBlue!40, dashed, rounded corners=5pt, inner sep=10pt, fit=(bridge)(topics)(bench), label={[font=\scriptsize\bfseries, text=irobBlue]above:Ubuntu WSL2 (ROS 2 Humble)}] {};
+\end{scope}
+
+\end{tikzpicture}%
+}
+\caption{End-to-end WP1 optical instrumentation and ROS~2 telemetry architecture.}
+\label{fig:sys_arch}
+\end{figure}
+
+\section{Hardware Stack}
+\begin{itemize}
+    \item \textbf{OptiTrack 8-Camera Array:} 8 synchronized infrared cameras locked at \textbf{120~Hz} with \textbf{250~$\mu$s} exposure, tracking 14 passive retro-reflective markers at a calibrated mean triangulation residual of \textbf{0.90~mm}.
+    \item \textbf{Unitree G1 Humanoid:} Instrumented with four rigid-body marker clusters mounted on the torso (\texttt{Front}), head (\texttt{Head\_marker}), and both wrists (\texttt{Left\_hand}, \texttt{Right\_hand}).
+    \item \textbf{Host Workstation (\texttt{DESKTOP-P1I7DSC}):} Runs OptiTrack Motive~2.2 natively on Windows while hosting Ubuntu~22.04 (ROS~2 Humble) in WSL2, minimizing physical network hops.
+\end{itemize}
+
+\section{Network Topology and ROS 2 QoS Configuration}
+Default NatNet Multicast frequently drops packets or fails routing across the WSL2 Hyper-V virtual adapter. The WP1 stack enforces three transport rules:
+\begin{enumerate}
+    \item \textbf{NatNet Unicast:} Motive streams directly to \texttt{10.8.9.191} (NatNet SDK~4.5.1) over UDP.
+    \item \textbf{Non-Blocking Receive Thread:} \texttt{natnet\_ros2\_bridge.py} decouples UDP socket reads from ROS~2 publishing so subscriber lag never stalls packet reception.
+    \item \textbf{Sensor-Data QoS Profile:} All pose topics use \texttt{BEST\_EFFORT} reliability to prevent TCP-like retransmission spikes at 120~Hz.
+\end{enumerate}
+
+\begin{table}[ht!]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{2.9cm} >{\raggedright\arraybackslash}p{2.8cm} >{\raggedright\arraybackslash}p{3.7cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Link} & \textbf{Protocol / RMW} & \textbf{Address / Path} & \textbf{Role} \\
+\midrule
+Motive $\rightarrow$ Bridge & NatNet 4.5.1 (Unicast UDP) & \texttt{10.8.9.191} (1510/1511) & 120~Hz 6-DoF rigid-body stream. \\
+Bridge $\rightarrow$ ROS~2 & DDS (\texttt{BEST\_EFFORT}) & WSL2 loopback & Publishes {\scriptsize\texttt{/\allowbreak optitrack/\allowbreak <name>/\allowbreak pose}}. \\
+WSL2 $\rightarrow$ Windows & 9P / DrvFs mount & {\scriptsize\texttt{/mnt/c/Users/Mollia Lab/\allowbreak Downloads/wp1\_data}} & Post-capture CSV/JSON export (zero runtime I/O). \\
+Host $\leftrightarrow$ G1 & CycloneDDS (Ethernet) & \texttt{192.168.123.x} (next phase) & Streams \texttt{/lowstate} joint encoders and IMU. \\
+\bottomrule
+\end{tabularx}
+\caption{Network topology and middleware transport parameters.}
+\label{tab:network_map}
+\end{table}
+
+\subsection{ROS 2 Quality of Service (QoS) Profile}
+Table~\ref{tab:ros2_qos} specifies the exact DDS QoS settings applied to every \texttt{/optitrack/<name>/pose} publisher and subscriber. Any downstream node (including RViz2, \texttt{wp1\_instrument\_bench.py}, or future teleoperation controllers) must match the \texttt{BEST\_EFFORT} reliability policy; a \texttt{RELIABLE} subscriber will fail DDS QoS compatibility and receive zero messages.
+
+\begin{table}[ht!]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{2.8cm} >{\raggedright\arraybackslash}p{3.2cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{QoS Policy} & \textbf{Configured Value} & \textbf{Engineering Rationale} \\
+\midrule
+Reliability & \texttt{BEST\_EFFORT} & Eliminates ACK/retransmission overhead and head-of-line blocking at 120~Hz. \\
+History & \texttt{KEEP\_LAST} & Bounds memory footprint to the most recent poses. \\
+Depth & \texttt{20} & Absorbs transient WSL2 scheduling bursts ($\approx 166\text{ ms}$ buffer at 120~Hz). \\
+Durability & \texttt{VOLATILE} & Live telemetry only; late-joining nodes do not replay stale poses. \\
+Liveliness & \texttt{AUTOMATIC} & Standard DDS endpoint discovery without extra heartbeat traffic. \\
+Message Type & \texttt{PoseStamped} & Carries \texttt{header.stamp}, \texttt{frame\_id}, 3D position (m), and unit quaternion. \\
+\bottomrule
+\end{tabularx}
+\caption{ROS~2 Humble QoS specification for \texttt{/optitrack/<name>/pose} topics.}
+\label{tab:ros2_qos}
+\end{table}
+
+\section{Coordinate Frames and Transform Specifications}
+Consistent frame definitions are required to fuse optical motion capture with Unitree G1 kinematics. Table~\ref{tab:coord_frames} defines the three reference frames used across WP1.
+
+\begin{table}[ht!]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\textwidth}{>{\centering\arraybackslash}p{1.2cm} >{\raggedright\arraybackslash}p{3.0cm} >{\raggedright\arraybackslash}p{2.8cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Symbol} & \textbf{Frame Name} & \textbf{Convention} & \textbf{Origin \& Axis Definition} \\
+\midrule
+$\mathcal{W}$ & OptiTrack World & Right-handed, \textbf{Z-Up} (\texttt{REP-103}) & Arena ground-plane calibration origin; $+X$ forward, $+Y$ left, $+Z$ up; units in meters. \\
+$\mathcal{RB}_k$ & Rigid Body $k$ Local & Right-handed, Z-Up & Centroid of marker cluster $k \in \{\text{Front}, \text{Head}, \text{L\_hand}, \text{R\_hand}\}$ assigned at Motive pivot creation. \\
+$\mathcal{B}$ & Unitree G1 Base & Right-handed, Z-Up (\texttt{URDF/FK}) & Robot pelvis/torso base link; forward kinematics from \texttt{/lowstate} express end-effectors in $\mathcal{B}$. \\
+\bottomrule
+\end{tabularx}
+\caption{Coordinate frame definitions for optical tracking and robot kinematics.}
+\label{tab:coord_frames}
+\end{table}
+
+\subsection{Homogeneous Pose and Calibration Transform (\texorpdfstring{$T_{B,RB}$}{T(B,RB)})}
+At each frame $t$, Motive publishes the 6-DoF pose of rigid body $k$ in the optical world frame $\mathcal{W}$ as a homogeneous matrix $T_{\mathcal{W},\mathcal{RB}_k}(t) \in SE(3)$:
+\begin{equation}
+    T_{\mathcal{W},\mathcal{RB}_k}(t) =
+    \begin{bmatrix}
+        \mathbf{R}_{\mathcal{W},\mathcal{RB}_k}(t) & \mathbf{p}_{\mathcal{W},k}(t) \\
+        \mathbf{0}^T & 1
+    \end{bmatrix},
+    \quad
+    \mathbf{R}_{\mathcal{W},\mathcal{RB}_k} \in SO(3),\; \mathbf{p}_{\mathcal{W},k} \in \mathbb{R}^3.
+\end{equation}
+
+To express optical measurements in the Unitree G1 base frame $\mathcal{B}$ (Milestone~3), WP1 estimates the static rigid transformation $T_{B,RB} \in SE(3)$ via Umeyama's closed-form least-squares alignment on $N$ synchronized optical-to-FK point pairs $\{(\mathbf{p}_{\mathcal{W},i}, \mathbf{p}_{\mathcal{B},i})\}_{i=1}^N$:
+\begin{align}
+    \mathbf{p}_{\mathcal{B},i} &= \mathbf{R}_{B,RB}\,\mathbf{p}_{\mathcal{W},i} + \mathbf{t}_{B,RB} + \boldsymbol{\epsilon}_i, \\
+    (\mathbf{R}_{B,RB}^*, \mathbf{t}_{B,RB}^*) &= \arg\min_{\mathbf{R} \in SO(3),\, \mathbf{t} \in \mathbb{R}^3} \sum_{i=1}^{N} \left\| \mathbf{p}_{\mathcal{B},i} - (\mathbf{R}\,\mathbf{p}_{\mathcal{W},i} + \mathbf{t}) \right\|_2^2.
+\end{align}
+
+\subsection{Quaternion Hemisphere Alignment and Angular Noise Metric}
+Each rigid-body orientation is streamed as a scalar-last unit quaternion $\mathbf{q}_i = [q_x, q_y, q_z, q_w]^T \in \mathbb{S}^3$. Because $\mathbf{q}_i$ and $-\mathbf{q}_i$ represent the identical 3D rotation (double cover of $SO(3)$), raw averaging across a sign flip corrupts orientation statistics. All WP1 analysis scripts enforce hemisphere alignment against the initial sample $\mathbf{q}_0$:
+\begin{equation}
+    \tilde{\mathbf{q}}_i =
+    \begin{cases}
+        \mathbf{q}_i & \text{if } \mathbf{q}_i \cdot \mathbf{q}_0 \ge 0, \\
+        -\mathbf{q}_i & \text{if } \mathbf{q}_i \cdot \mathbf{q}_0 < 0.
+    \end{cases}
+\end{equation}
+The mean orientation is computed as $\bar{\mathbf{q}} = \frac{\sum_i \tilde{\mathbf{q}}_i}{\|\sum_i \tilde{\mathbf{q}}_i\|_2}$, and the geodesic angular deviation (in degrees) of sample $i$ from $\bar{\mathbf{q}}$ is:
+\begin{equation}
+    \theta_i = \frac{180}{\pi} \cdot 2 \arccos\!\left(\mathrm{clip}\!\left(|\tilde{\mathbf{q}}_i \cdot \bar{\mathbf{q}}|,\, 0,\, 1\right)\right),
+    \qquad
+    \theta_{\text{RMS}} = \sqrt{\frac{1}{N}\sum_{i=1}^{N} \theta_i^2}.
+\end{equation}
+
+\section{Rigid-Body Mapping and Marker Asymmetry}
+Table~\ref{tab:rigid_bodies} lists the active Motive Streaming IDs mapped inside \texttt{natnet\_ros2\_bridge.py} (\texttt{rb\_names\_json}).
+
+\begin{table}[ht!]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\textwidth}{>{\centering\arraybackslash}p{1.2cm} >{\raggedright\arraybackslash}p{2.3cm} >{\raggedright\arraybackslash}p{5.2cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{ID} & \textbf{Name} & \textbf{ROS~2 Topic} & \textbf{Mounting Role} \\
+\midrule
+\texttt{1015} & \texttt{Front} & \texttt{/optitrack/Front/pose} & Torso chest plate; primary reference anchor. \\
+\texttt{1016} & \texttt{Head\_marker} & \texttt{/optitrack/Head\_marker/pose} & Head mount; torso baseline pair ($\approx 353.8\text{ mm}$). \\
+\texttt{1017} & \texttt{Left\_hand} & \texttt{/optitrack/Left\_hand/pose} & Left wrist; asymmetric marker cluster. \\
+\texttt{1018} & \texttt{Right\_hand} & \texttt{/optitrack/Right\_hand/pose} & Right wrist; asymmetric cluster ($\approx 475.1\text{ mm}$ span). \\
+\bottomrule
+\end{tabularx}
+\caption{Active OptiTrack rigid-body mapping in \texttt{natnet\_ros2\_bridge.py}.}
+\label{tab:rigid_bodies}
+\end{table}
+
+Figure~\ref{fig:g1_marker_instrumentation} shows the physical Unitree~G1 chassis instrumented inside the IROB capture volume with all 14 retroreflective markers mounted across the four rigid-body brackets.
+
+\begin{figure}[ht!]
+    \centering
+    \includegraphics[width=0.62\textwidth,height=10.5cm,keepaspectratio]{figures/g1_marker_instrumentation.jpg}
+    \caption{Instrumented Unitree~G1 humanoid suspended in the mobile safety gantry at IROB. Custom 3D-printed brackets carry the four WP1 OptiTrack rigid bodies: \texttt{Front} (4 chest markers), \texttt{Head\_marker} (4 crown markers), and asymmetric 3-marker wrist arrays (\texttt{Left\_hand}, \texttt{Right\_hand}; 14 markers total).}
+    \label{fig:g1_marker_instrumentation}
+\end{figure}
+
+\paragraph{Hardware Rule (Asymmetric Wrist Geometry):} Motive identifies rigid bodies strictly by pairwise 3D inter-marker distances. Symmetric wrist mounts caused \texttt{Left\_hand} and \texttt{Right\_hand} to swap identities during early tests. Shifting one marker on \texttt{Left\_hand} by 2--3~cm permanently broke geometric symmetry and eliminated static swaps.

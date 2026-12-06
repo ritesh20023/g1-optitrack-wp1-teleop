@@ -1,0 +1,435 @@
+\chapter{Unitree G1 Continuation Roadmap and Live Integration Protocol}
+\label{ch:roadmap}
+
+With the standalone 120~Hz OptiTrack--ROS~2 instrumentation stack characterized at sub-millimeter precision (Chapter~\ref{ch:results}), the remaining WP1 milestone (Phase~P2) is closing the spatial and temporal loop against live Unitree~G1 internal joint-encoder telemetry (\texttt{/lowstate}). This chapter provides a turnkey, single-session continuation protocol---covering CycloneDDS networking, synchronized sweep acquisition, offline Kabsch--Umeyama registration, sub-millisecond latency estimation, runtime safety-gate deployment, and WP2 closed-loop teleoperation hardening---so an IROB researcher can complete live G1 verification immediately once the robot is powered on.
+
+% =========================================================================
+% SECTION 7.1: LIVE G1 NETWORKING & CYCLONEDDS
+% =========================================================================
+\section{Live Unitree G1 Networking and CycloneDDS Configuration}
+The Unitree~G1 onboard compute unit publishes real-time proprioceptive telemetry (\texttt{unitree\_\allowbreak hg/\allowbreak msg/\allowbreak LowState}) over wired Ethernet on the \texttt{192.168.123.0/24} subnet using Eclipse CycloneDDS (\texttt{rmw\_\allowbreak cyclonedds\_\allowbreak cpp}). Because the WP1 optical bridge runs inside Ubuntu~22.04 on WSL2 while the G1 resides on a physical Ethernet LAN, deterministic DDS discovery requires explicit interface binding and peer routing.
+
+\subsection{Host--Robot Network Topology and DDS Compatibility}
+Table~\ref{tab:g1_dds_topics} defines the complete ROS~2 interface contract required when both the OptiTrack workstation and the powered Unitree~G1 operate concurrently on the same ROS~2 domain (\texttt{ROS\_DOMAIN\_ID=0}).
+
+\begin{table}[ht!]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.24}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{3.9cm} >{\raggedright\arraybackslash}p{2.5cm} >{\centering\arraybackslash}p{1.3cm} >{\centering\arraybackslash}p{1.9cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{ROS~2 Topic} & \textbf{Message Type} & \textbf{Rate} & \textbf{QoS Reliability} & \textbf{Source / Role} \\
+\midrule
+{\scriptsize\texttt{/\allowbreak optitrack/\allowbreak Front/\allowbreak pose}} & {\scriptsize\texttt{PoseStamped}} & 120~Hz & {\scriptsize\texttt{BEST\_EFFORT}} & Torso ground-truth reference. \\
+{\scriptsize\texttt{/\allowbreak optitrack/\allowbreak Head\_\allowbreak marker/\allowbreak pose}} & {\scriptsize\texttt{PoseStamped}} & 120~Hz & {\scriptsize\texttt{BEST\_EFFORT}} & Head ground-truth reference. \\
+{\scriptsize\texttt{/\allowbreak optitrack/\allowbreak Left\_\allowbreak hand/\allowbreak pose}} & {\scriptsize\texttt{PoseStamped}} & 120~Hz & {\scriptsize\texttt{BEST\_EFFORT}} & Left wrist optical target. \\
+{\scriptsize\texttt{/\allowbreak optitrack/\allowbreak Right\_\allowbreak hand/\allowbreak pose}} & {\scriptsize\texttt{PoseStamped}} & 120~Hz & {\scriptsize\texttt{BEST\_EFFORT}} & Right wrist optical target. \\
+{\scriptsize\texttt{/lowstate}} & {\scriptsize\texttt{unitree\_\allowbreak hg/\allowbreak LowState}} & 200--500~Hz & {\scriptsize\texttt{RELIABLE} / \texttt{BEST\_EFFORT}} & G1 joint encoders \& torso IMU. \\
+{\scriptsize\texttt{/tf\_static}} & {\scriptsize\texttt{TFMessage}} & Latched & {\scriptsize\texttt{RELIABLE}} & Published $\mathbf{T}_{\mathcal{W}}^{\mathcal{B}}$ alignment transform. \\
+\bottomrule
+\end{tabularx}
+\caption{Unified ROS~2 topic and QoS interface contract for Phase~P2 live Unitree~G1 integration.}
+\label{tab:g1_dds_topics}
+\end{table}
+
+\subsection{CycloneDDS Unicast Peer and WSL2 Mirrored-Mode Setup}
+Standard WSL2 NAT networking blocks Layer-2 multicast SPDP discovery packets between Ubuntu and physical Ethernet interfaces. To establish reliable discovery with the Unitree~G1 (\texttt{192.168.123.161}), either enable WSL2 mirrored networking (\texttt{networkingMode=\allowbreak mirrored} in \texttt{C:\textbackslash\allowbreak Users\textbackslash\allowbreak <user>\textbackslash\allowbreak .wslconfig}) or deploy on a native Ubuntu~22.04 control PC using the explicit CycloneDDS XML profile below:
+
+\begin{lstlisting}[language=XML, breaklines=true, caption={CycloneDDS configuration (\texttt{\textasciitilde/wp1\_natnet/cyclonedds\_g1.xml}) binding the G1 Ethernet subnet.}]
+<?xml version="1.0" encoding="UTF-8" ?>
+<CycloneDDS xmlns="https://cdds.io/config">
+  <Domain id="any">
+    <General>
+      <Interfaces>
+        <NetworkInterface address="192.168.123.99" multicast="default"/>
+      </Interfaces>
+      <AllowMulticast>default</AllowMulticast>
+    </General>
+    <Discovery>
+      <Peers>
+        <Peer address="192.168.123.161"/>
+      </Peers>
+      <ParticipantIndex>auto</ParticipantIndex>
+    </Discovery>
+  </Domain>
+</CycloneDDS>
+\end{lstlisting}
+
+\begin{lstlisting}[language=bash, breaklines=true, caption={Live Unitree~G1 connectivity and \texttt{/lowstate} verification commands.}]
+# 1. Assign static IP on the G1 Ethernet interface (if not already configured)
+#    Host PC: 192.168.123.99/24  <--->  Unitree G1: 192.168.123.161/24
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+export CYCLONEDDS_URI="file://$HOME/wp1_natnet/cyclonedds_g1.xml"
+
+# 2. Verify physical Ethernet link and low round-trip latency (< 1 ms)
+ping -c 5 192.168.123.161
+
+# 3. Confirm /lowstate discovery, QoS profile, and publishing rate (>= 200 Hz)
+ros2 topic list | grep -E "optitrack|lowstate"
+ros2 topic info /lowstate -v
+ros2 topic hz /lowstate
+ros2 topic echo /lowstate --once | head -n 35
+\end{lstlisting}
+
+% =========================================================================
+% SECTION 7.2: 60-SECOND SYNCHRONIZED SWEEP PROTOCOL
+% =========================================================================
+\section{Single-Session Synchronized Acquisition Protocol (60-Second Sweep)}
+Once all four \texttt{/optitrack/<name>/pose} streams (120~Hz) and \texttt{/lowstate} ($\ge 200\text{ Hz}$) are active concurrently, position the Unitree~G1 strictly inside the verified central arena core ($r_{\text{floor}} \le 1.5\text{ m}$, $0.966 \pm 0.098\text{ mm}$ error; Chapter~\ref{ch:results}) and record a single unified \texttt{rosbag2} dataset spanning three sequential excitation phases (Table~\ref{tab:g1_sweep_protocol}).
+
+\begin{table}[ht!]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\textwidth}{>{\centering\arraybackslash}p{1.0cm} >{\centering\arraybackslash}p{1.8cm} >{\raggedright\arraybackslash}p{3.4cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Phase} & \textbf{Window} & \textbf{Physical Excitation} & \textbf{Calibration Objective} \\
+\midrule
+1 & $0\text{--}10\text{ s}$ & Static home / neutral stance & Establishes resting zero-velocity reference and verifies zero static wrist swaps before motion. \\
+2 & $10\text{--}20\text{ s}$ & 3 crisp wrist impulse taps & Injects sharp, isolated speed-norm peaks across both optical and encoder streams for temporal latency sync ($\hat{\tau}$). \\
+3 & $20\text{--}60\text{ s}$ & Smooth 3D figure-8 arm sweeps & Excites all three spatial axes ($X, Y, Z$) without self-occlusion to guarantee full-rank SVD conditioning in Umeyama registration. \\
+\bottomrule
+\end{tabularx}
+\caption{Three-phase 60-second synchronized acquisition protocol for live Unitree~G1 calibration.}
+\label{tab:g1_sweep_protocol}
+\end{table}
+
+Because \texttt{ros2 bag record} defaults to \texttt{RELIABLE} subscriptions when topic discovery lags, pass an explicit QoS override file so all 120~Hz \texttt{BEST\_EFFORT} optical topics are recorded without silent message drops (Issue~7, Chapter~\ref{ch:challenges}):
+
+\begin{lstlisting}[language=bash, breaklines=true, caption={QoS override profile and single-command synchronized \texttt{rosbag2} capture.}]
+cat << 'EOF' > ~/wp1_natnet/qos_best_effort.yaml
+/optitrack/Front/pose:
+  reliability: best_effort
+  history: keep_last
+  depth: 20
+/optitrack/Head_marker/pose:
+  reliability: best_effort
+  history: keep_last
+  depth: 20
+/optitrack/Left_hand/pose:
+  reliability: best_effort
+  history: keep_last
+  depth: 20
+/optitrack/Right_hand/pose:
+  reliability: best_effort
+  history: keep_last
+  depth: 20
+EOF
+
+# Record 60-second P2 synchronization sweep (MCAP format recommended for fast parsing)
+mkdir -p ~/wp1_data
+ros2 bag record -s mcap \
+    -o ~/wp1_data/g1_sync_sweep_$(date +%Y%m%d_%H%M%S) \
+    --qos-profile-overrides-path ~/wp1_natnet/qos_best_effort.yaml \
+    /optitrack/Front/pose \
+    /optitrack/Head_marker/pose \
+    /optitrack/Left_hand/pose \
+    /optitrack/Right_hand/pose \
+    /lowstate
+\end{lstlisting}
+
+% =========================================================================
+% SECTION 7.3: OFFLINE SPATIAL REGISTRATION (UMEYAMA + FK)
+% =========================================================================
+\section{Offline Spatial Registration (Kabsch--Umeyama Alignment)}
+To express OptiTrack rigid-body poses (world frame $\mathcal{W}$) in the Unitree~G1 kinematic base frame $\mathcal{B}$ (\texttt{pelvis} / \texttt{torso\_link}), the static rigid transformation $\mathbf{T}_{\mathcal{W}}^{\mathcal{B}} = (\mathbf{R}, \mathbf{t}) \in SE(3)$ is solved offline by pairing time-shifted optical wrist positions $\mathbf{p}_{\mathcal{W},i} \in \mathbb{R}^3$ against forward-kinematics (FK) wrist positions $\mathbf{p}_{\mathcal{B},i} = \text{FK}(\mathbf{q}_i) \in \mathbb{R}^3$ computed from \texttt{/lowstate} arm joint angles $\mathbf{q}_i$ using the official Unitree~G1 URDF (e.g., via \texttt{Pinocchio} or \texttt{KDL}).
+
+\subsection{Closed-Form SVD Formulation and Mount Lever-Arm Model}
+Because each Fusion~360 marker mount sits at a fixed physical lever-arm offset $\mathbf{o}_m \in \mathbb{R}^3$ relative to the URDF wrist link origin, the exact kinematic measurement model is:
+\begin{equation}
+    \mathbf{R}\,\mathbf{p}_{\mathcal{W},i} + \mathbf{t} = \mathbf{p}_{\mathcal{B},i} + \mathbf{R}_{\mathcal{B},\text{wrist}}(\mathbf{q}_i)\,\mathbf{o}_m.
+\end{equation}
+For initial single-session WP1 registration ($\mathbf{o}_m$ measured from the Fusion~360 CAD assembly and applied inside the URDF virtual marker frame), the optimal rotation $\mathbf{R} \in SO(3)$ and translation $\mathbf{t} \in \mathbb{R}^3$ minimizing least-squares alignment error
+\begin{equation}
+    \min_{\mathbf{R} \in SO(3),\, \mathbf{t} \in \mathbb{R}^3} \sum_{i=1}^{N} \left\| \mathbf{R}\,\mathbf{p}_{\mathcal{W},i} + \mathbf{t} - \mathbf{p}_{\mathcal{B},i} \right\|_2^2
+\end{equation}
+are computed in closed form via the Kabsch--Umeyama SVD decomposition:
+\begin{align}
+    \bar{\mathbf{p}}_{\mathcal{W}} &= \frac{1}{N}\sum_{i=1}^{N} \mathbf{p}_{\mathcal{W},i}, \qquad
+    \bar{\mathbf{p}}_{\mathcal{B}} = \frac{1}{N}\sum_{i=1}^{N} \mathbf{p}_{\mathcal{B},i}, \\
+    \mathbf{H} &= \frac{1}{N}\sum_{i=1}^{N} \left(\mathbf{p}_{\mathcal{W},i} - \bar{\mathbf{p}}_{\mathcal{W}}\right)\left(\mathbf{p}_{\mathcal{B},i} - \bar{\mathbf{p}}_{\mathcal{B}}\right)^\top = \mathbf{U}\boldsymbol{\Sigma}\mathbf{V}^\top, \\
+    \mathbf{R} &= \mathbf{V}\,\operatorname{diag}\!\left(1,\, 1,\, \det(\mathbf{V}\mathbf{U}^\top)\right)\mathbf{U}^\top, \qquad
+    \mathbf{t} = \bar{\mathbf{p}}_{\mathcal{B}} - \mathbf{R}\,\bar{\mathbf{p}}_{\mathcal{W}}.
+\end{align}
+The $\det(\mathbf{V}\mathbf{U}^\top)$ determinant check guarantees a proper right-handed rotation ($\det(\mathbf{R}) = +1$) and prevents improper reflections even under noisy correspondence subsets.
+
+\subsection{Turnkey Alignment Script and Static TF Deployment}
+\begin{lstlisting}[language=Python, breaklines=true, caption={Offline Kabsch--Umeyama spatial registration and ROS~2 static TF generator (\texttt{umeyama\_align.py}).}]
+import numpy as np
+from scipy.spatial.transform import Rotation
+
+def umeyama_rigid_align(P_world: np.ndarray, P_base: np.ndarray):
+    """
+    Solve P_base ~= R @ P_world + t for N x 3 matched 3D trajectories.
+    Returns R (3x3), t (3,), quaternion [qx, qy, qz, qw], and 3D RMSE (mm).
+    """
+    assert P_world.shape == P_base.shape and P_world.shape[1] == 3
+    mu_w = P_world.mean(axis=0)
+    mu_b = P_base.mean(axis=0)
+    Xw = P_world - mu_w
+    Xb = P_base - mu_b
+
+    H = (Xw.T @ Xb) / float(len(P_world))
+    U, S, Vt = np.linalg.svd(H)
+    d = np.sign(np.linalg.det(Vt.T @ U.T))
+    R = Vt.T @ np.diag([1.0, 1.0, d]) @ U.T
+    t = mu_b - R @ mu_w
+
+    # Residual verification (mm)
+    aligned = (R @ P_world.T).T + t
+    err_mm = np.linalg.norm(aligned - P_base, axis=1) * 1000.0
+    rmse_mm = float(np.sqrt(np.mean(err_mm ** 2)))
+    p95_mm = float(np.percentile(err_mm, 95))
+    quat = Rotation.from_matrix(R).as_quat()  # [qx, qy, qz, qw]
+    cond_num = float(S[0] / max(S[2], 1e-12))
+
+    print(f"Umeyama RMSE: {rmse_mm:.2f} mm | p95: {p95_mm:.2f} mm | SVD cond: {cond_num:.1f}")
+    print("Publish static TF with:")
+    print(
+        f"ros2 run tf2_ros static_transform_publisher "
+        f"--x {t[0]:.5f} --y {t[1]:.5f} --z {t[2]:.5f} "
+        f"--qx {quat[0]:.6f} --qy {quat[1]:.6f} --qz {quat[2]:.6f} --qw {quat[3]:.6f} "
+        f"--frame-id g1_base --child-frame-id optitrack_world"
+    )
+    return R, t, quat, rmse_mm
+\end{lstlisting}
+
+\paragraph{Acceptance Criteria:} Across Phase~3 figure-8 trajectories (excluding any samples rejected by the two-stage safety gate), the alignment must satisfy: (1) SVD condition number $\sigma_1 / \sigma_3 < 10$ (confirming non-planar 3D excitation), and (2) post-alignment 3D RMSE $< \mathbf{5.0\text{ mm}}$ ($< 2.0\text{ mm}$ if $\mathbf{o}_m$ is jointly refined via nonlinear Levenberg--Marquardt hand--eye calibration).
+
+% =========================================================================
+% SECTION 7.4: END-TO-END TEMPORAL LATENCY SYNCHRONIZATION
+% =========================================================================
+\section{End-to-End Temporal Latency Synchronization}
+Although \texttt{natnet\_ros2\_bridge.py} stamps incoming rigid-body poses with the local ROS~2 clock (Issue~8, Chapter~\ref{ch:challenges}), optical processing introduces a fixed pipeline delay $\tau$ relative to internal joint encoders. Table~\ref{tab:latency_budget} itemizes the expected latency budget across all pipeline stages prior to empirical measurement.
+
+\begin{table}[ht!]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.22}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{5.2cm} >{\centering\arraybackslash}p{2.6cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Pipeline Stage} & \textbf{Expected Delay} & \textbf{Primary Physical / Software Cause} \\
+\midrule
+Camera exposure \& sensor readout & $0.25\text{--}2.00\text{ ms}$ & 250~$\mu$s shutter + frame readout at 120~Hz. \\
+OptiTrack 2D centroiding \& Motive solve & $3.00\text{--}5.00\text{ ms}$ & 8-camera synchronization and 3D triangulation. \\
+NatNet UDP Unicast \& WSL2 vSwitch & $1.00\text{--}4.50\text{ ms}$ & Hyper-V virtual switch traversal and coalescing. \\
+Python NatNet bridge \& ROS~2 DDS & $0.50\text{--}2.00\text{ ms}$ & Binary unpack + CycloneDDS serialization. \\
+Downstream filter \& IK/TF lookup & $1.00\text{--}3.00\text{ ms}$ & Low-pass phase delay and TF2 buffer query. \\
+\midrule
+\textbf{Total End-to-End Budget ($\hat{\tau}$)} & \textbf{5.75--16.50~ms} & \textbf{Well within the $< 25.0\text{ ms}$ WP1 target.} \\
+\bottomrule
+\end{tabularx}
+\caption{Expected stage-by-stage optical-to-ROS~2 latency budget for the 120~Hz WP1 pipeline.}
+\label{tab:latency_budget}
+\end{table}
+
+\subsection{Rotation-Invariant Speed-Norm Cross-Correlation}
+To measure $\hat{\tau}$ cleanly \emph{before} spatial registration (completely invariant to unknown rotation $\mathbf{R}$ and translation $\mathbf{t}$), correlate the scalar 3D linear speed norms of the optical wrist trajectory and the G1 FK wrist trajectory during Phase~2 impulse taps:
+\begin{equation}
+    v_{\text{opt}}(t) = \left\| \frac{d\mathbf{p}_{\mathcal{W}}(t)}{dt} \right\|_2, \qquad
+    v_{\text{fk}}(t) = \left\| \frac{d\mathbf{p}_{\mathcal{B}}(t)}{dt} \right\|_2.
+\end{equation}
+Resampling both streams onto a common $f_s = 1000\text{ Hz}$ grid ($\delta t = 1\text{ ms}$) and normalizing to zero mean and unit variance ($\tilde{v}$) yields the lag estimate:
+\begin{equation}
+    \hat{\tau} = \arg\max_{\tau} \sum_{k} \tilde{v}_{\text{opt}}[k]\,\tilde{v}_{\text{fk}}[k + \tau],
+\end{equation}
+with parabolic 3-point interpolation around the correlation peak providing sub-millisecond resolution.
+
+\begin{lstlisting}[language=Python, breaklines=true, caption={Sub-millisecond optical-to-encoder latency estimator (\texttt{latency\_xcorr.py}).}]
+import numpy as np
+from scipy.signal import correlate, savgol_filter
+
+def estimate_latency_ms(t_opt, p_opt, t_fk, p_fk, fs=1000.0):
+    """
+    Estimate optical delay relative to G1 FK (ms) via speed-norm cross-correlation.
+    Positive lag means optical stream trails internal G1 encoder telemetry.
+    """
+    t0 = max(t_opt[0], t_fk[0])
+    t1 = min(t_opt[-1], t_fk[-1])
+    t_grid = np.arange(t0, t1, 1.0 / fs)
+    dt = 1.0 / fs
+
+    # Interpolate 3D trajectories and smooth lightly before differentiation
+    po = np.column_stack([np.interp(t_grid, t_opt, p_opt[:, i]) for i in range(3)])
+    pf = np.column_stack([np.interp(t_grid, t_fk,  p_fk[:, i])  for i in range(3)])
+    po = savgol_filter(po, window_length=21, polyorder=3, axis=0)
+    pf = savgol_filter(pf, window_length=21, polyorder=3, axis=0)
+
+    v_opt = np.linalg.norm(np.gradient(po, dt, axis=0), axis=1)
+    v_fk  = np.linalg.norm(np.gradient(pf, dt, axis=0), axis=1)
+
+    v_opt = (v_opt - v_opt.mean()) / (v_opt.std() + 1e-9)
+    v_fk  = (v_fk  - v_fk.mean())  / (v_fk.std()  + 1e-9)
+
+    corr = correlate(v_opt, v_fk, mode="full") / float(len(v_opt))
+    lags = np.arange(-len(v_opt) + 1, len(v_opt))
+    idx = int(np.argmax(corr))
+
+    # Sub-millisecond parabolic peak refinement
+    delta = 0.0
+    if 0 < idx < len(corr) - 1:
+        y0, y1, y2 = corr[idx - 1], corr[idx], corr[idx + 1]
+        denom = (y0 - 2.0 * y1 + y2)
+        if abs(denom) > 1e-12:
+            delta = 0.5 * (y0 - y2) / denom
+
+    best_lag_ms = float((lags[idx] + delta) * (1000.0 / fs))
+    peak_r = float(corr[idx])
+    print(f"Estimated optical latency: {best_lag_ms:.2f} ms (normalized peak r = {peak_r:.3f})")
+    return best_lag_ms, peak_r
+\end{lstlisting}
+
+\paragraph{Acceptance Criteria:} Normalized correlation peak $r > 0.85$ across the three Phase~2 impulse taps and total latency $\hat{\tau} < \mathbf{25.0\text{ ms}}$. Once $\hat{\tau}$ is verified, shift optical timestamps by $-\hat{\tau}$ prior to running \texttt{umeyama\_align.py} so dynamic velocity lag does not inflate spatial registration RMSE.
+
+% =========================================================================
+% SECTION 7.5: TURNKEY TWO-STAGE SAFETY GATE NODE
+% =========================================================================
+\section{Deployment of the Validated Two-Stage Teleoperation Safety Gate}
+Offline simulation against \texttt{dynamic\_disturbed} (Chapter~\ref{ch:results}) demonstrated two key results for the 3-marker wrist clusters: (1) raw streams suffered 52 inter-wrist collision frames (minimum separation $0.23\text{ mm}$) and single-frame step spikes up to $784.5\text{ mm}$, and (2) a naive infinite-hold jump gate deadlocked on \texttt{Left\_hand} (holding 62.33\% of frames) after a legitimate $266.8\text{ mm}$ post-occlusion relocation at $t = 12.26\text{ s}$.
+
+Before forwarding optical wrist targets into \texttt{mocap\_to\_g1\_tf.py} or \texttt{g1\_arm\_ik.py}, deploy the validated four-state safety filter summarized in Table~\ref{tab:safety_fsm}.
+
+\begin{table}[ht!]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.22}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{2.8cm} >{\raggedright\arraybackslash}p{4.3cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{FSM State} & \textbf{Entry / Exit Condition} & \textbf{Output Pose Action} \\
+\midrule
+{\scriptsize\texttt{TRACKING}} & $d_{LR} \ge 0.08\text{ m}$ and $\|\mathbf{p}_k - \mathbf{p}_{k,\text{valid}}\|_2 \le 0.10\text{ m}$. & Pass raw (low-pass filtered) pose directly; update $\mathbf{p}_{k,\text{valid}}$. \\
+{\scriptsize\texttt{HOLD\_\allowbreak OCCLUDED}} & Triggered on jump $> 0.10\text{ m}$ or collision $d_{LR} < 0.08\text{ m}$. & Reject anomalous sample; hold last verified pose $\mathbf{p}_{k,\text{valid}}$. \\
+{\scriptsize\texttt{REACQ\_\allowbreak VERIFY}} & Candidate pose is collision-free ($d_{LR} \ge 0.08\text{ m}$) and smooth ($\|\Delta \mathbf{p}\|_2 < 0.025\text{ m/frame}$). & Increment smoothness counter; hold $\mathbf{p}_{k,\text{valid}}$ until $K = 10$ consecutive valid frames ($\approx 83\text{ ms}$). \\
+{\scriptsize\texttt{SLEW\_\allowbreak RAMP}} & Entered once $K = 10$ verified frames accumulate. & Linearly blend from $\mathbf{p}_{k,\text{valid}}$ to live target over 24 frames ($200\text{ ms}$), then return to \texttt{TRACKING}. \\
+\bottomrule
+\end{tabularx}
+\caption{Finite-state machine for the validated two-stage optical safety gate.}
+\label{tab:safety_fsm}
+\end{table}
+
+\begin{lstlisting}[language=Python, breaklines=true, caption={Drop-in two-stage safety-gate filter class (\texttt{wp1\_safety\_gate.py}) for \texttt{mocap\_to\_g1\_tf.py}.}]
+import numpy as np
+
+class DualWristSafetyGate:
+    """Two-stage jump + collision guard with bounded slew-rate re-acquisition."""
+    def __init__(self, jump_m=0.10, coll_m=0.08, smooth_m=0.025, K=10, ramp_frames=24):
+        self.jump_m = jump_m
+        self.coll_m = coll_m
+        self.smooth_m = smooth_m
+        self.K = K
+        self.ramp_frames = ramp_frames
+        self.valid = {"L": None, "R": None}
+        self.cand_prev = {"L": None, "R": None}
+        self.cand_cnt = {"L": 0, "R": 0}
+        self.ramp_rem = {"L": 0, "R": 0}
+        self.ramp_start = {"L": None, "R": None}
+
+    def update(self, p_left: np.ndarray, p_right: np.ndarray):
+        if self.valid["L"] is None:
+            self.valid["L"], self.valid["R"] = p_left.copy(), p_right.copy()
+            return self.valid["L"].copy(), self.valid["R"].copy()
+
+        coll = np.linalg.norm(p_left - p_right) < self.coll_m
+        out_l = self._step("L", p_left, self.valid["R"], coll)
+        out_r = self._step("R", p_right, self.valid["L"], coll)
+        return out_l, out_r
+
+    def _step(self, side: str, p_in: np.ndarray, other_valid: np.ndarray, coll: bool):
+        if self.ramp_rem[side] > 0:
+            bad_step = (
+                self.cand_prev[side] is not None
+                and np.linalg.norm(p_in - self.cand_prev[side]) > self.jump_m
+            )
+            if coll or bad_step:
+                self.ramp_rem[side] = 0
+                self.cand_cnt[side] = 0
+                self.cand_prev[side] = None
+                return self.valid[side].copy()
+            alpha = 1.0 - (self.ramp_rem[side] - 1) / float(self.ramp_frames)
+            self.valid[side] = (1.0 - alpha) * self.ramp_start[side] + alpha * p_in
+            self.cand_prev[side] = p_in.copy()
+            self.ramp_rem[side] -= 1
+            return self.valid[side].copy()
+
+        if not coll and np.linalg.norm(p_in - self.valid[side]) <= self.jump_m:
+            self.valid[side] = p_in.copy()
+            self.cand_cnt[side] = 0
+            self.cand_prev[side] = None
+            return self.valid[side].copy()
+
+        # Held state: verify smooth, collision-free candidate for K frames
+        if not coll and np.linalg.norm(p_in - other_valid) >= self.coll_m:
+            if (
+                self.cand_prev[side] is not None
+                and np.linalg.norm(p_in - self.cand_prev[side]) < self.smooth_m
+            ):
+                self.cand_cnt[side] += 1
+            else:
+                self.cand_cnt[side] = 1
+            self.cand_prev[side] = p_in.copy()
+            if self.cand_cnt[side] >= self.K:
+                self.ramp_start[side] = self.valid[side].copy()
+                self.ramp_rem[side] = self.ramp_frames
+                self.cand_cnt[side] = 0
+        else:
+            self.cand_cnt[side] = 0
+            self.cand_prev[side] = None
+        return self.valid[side].copy()
+\end{lstlisting}
+
+% =========================================================================
+% SECTION 7.6: HARDWARE, OS & WP2 TELEOPERATION ROADMAP
+% =========================================================================
+\section{Hardware, OS, and WP2 Teleoperation Hardening Roadmap}
+Transitioning from WP1 optical instrumentation into WP2 closed-loop whole-body teleoperation (Meta Quest~3 VR operator $\rightarrow$ kinematic retargeting \& arm IK $\rightarrow$ Unitree~G1 \texttt{/lowcmd}, with OptiTrack serving as an independent ground-truth tracking evaluator) requires four targeted engineering upgrades prioritized directly from Chapters~\ref{ch:challenges} and~\ref{ch:results} (Table~\ref{tab:wp2_hardening}).
+
+\begin{table}[ht!]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.24}
+\begin{tabularx}{\textwidth}{>{\centering\arraybackslash}p{1.2cm} >{\raggedright\arraybackslash}p{3.4cm} >{\raggedright\arraybackslash}p{4.0cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Priority} & \textbf{Engineering Upgrade} & \textbf{Empirical Driver (Ch.~5--6)} & \textbf{Target WP2 Outcome} \\
+\midrule
+P0 (HW) & Upgrade wrists from 3 to 4 asymmetric markers & 4-marker torso/head had 0 swaps; 3-marker wrists had 52 collision frames. & Complete single-marker occlusion immunity across all 4 rigid bodies. \\
+P0 (SW) & Deploy {\scriptsize\texttt{DualWristSafetyGate}} in {\scriptsize\texttt{mocap\_\allowbreak to\_\allowbreak g1\_\allowbreak tf.py}} & Raw wrist steps hit $784.5\text{ mm}$; two-stage gate clamps to $\le 52.7\text{ mm}$. & Zero discontinuous command spikes sent to {\scriptsize\texttt{g1\_\allowbreak arm\_\allowbreak ik.py}} / {\scriptsize\texttt{/lowcmd}}. \\
+P1 (Ops) & Enforce central arena core boundary ($r_{\text{floor}} \le 1.5\text{ m}$) & Core error $0.966\text{ mm}$ vs.\ perimeter $1.130\text{ mm}$ ($1.69\text{ mm}$ jitter at $Z=-1.89\text{ m}$). & Sub-millimeter ground-truth evaluation across all WP2 benchmarks. \\
+P2 (OS) & Migrate ROS~2 host from WSL2 to native Ubuntu~22.04 & WSL2 showed 2 hypervisor pauses ($54.42\text{ ms}$) in {\scriptsize\texttt{static\_\allowbreak clean}} \& 9\% coalescing. & Hard real-time deterministic 120~Hz loop with zero preemption stalls. \\
+\bottomrule
+\end{tabularx}
+\caption{Prioritized hardware, software, and infrastructure upgrades for WP2 closed-loop teleoperation.}
+\label{tab:wp2_hardening}
+\end{table}
+
+\paragraph{WP2 Meta Quest~3 Integration Pattern:} Once $\mathbf{T}_{\mathcal{W}}^{\mathcal{B}}$ is latched on \texttt{/tf\_static} and verified below $5.0\text{ mm}$ RMSE, the WP1 pipeline operates non-intrusively in parallel with the Meta Quest~3 teleoperation loop. Operator VR hand targets drive \texttt{g1\_arm\_ik.py} (commanding G1 joint references), while OptiTrack simultaneously records true physical end-effector poses in $\mathcal{B}$ at 120~Hz---enabling objective closed-loop tracking-error, overshoot, and human-to-robot latency benchmarking without modifying the robot controller.
+
+% =========================================================================
+% SECTION 7.7: SINGLE-SESSION HANDOVER CHECKLIST
+% =========================================================================
+\section{Single-Session P2 Handover Verification Checklist}
+Table~\ref{tab:handover_checklist} condenses the complete Chapter~7 integration workflow into an eight-step Go/No-Go checklist designed for single-session execution once the Unitree~G1 is powered on.
+
+\begin{table}[ht!]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.24}
+\begin{tabularx}{\textwidth}{>{\centering\arraybackslash}p{0.7cm} >{\raggedright\arraybackslash}p{3.4cm} >{\raggedright\arraybackslash}p{4.3cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Step} & \textbf{Verification Task} & \textbf{Command / Script} & \textbf{Go / No-Go Pass Criterion} \\
+\midrule
+1 & Position G1 in arena core & Visual floor markers & Robot centered within $r_{\text{floor}} \le 1.5\text{ m}$. \\
+2 & Cold-start WP1 optical stack & {\scriptsize\texttt{wp1\_bridge}} + {\scriptsize\texttt{rviz\_wp1}} & 4 rigid bodies at 120~Hz, 0 drops, Z-Up. \\
+3 & Verify G1 Ethernet \& DDS & {\scriptsize\texttt{ping 192.168.123.161}} & RTT $< 1\text{ ms}$; {\scriptsize\texttt{/lowstate}} $\ge 200\text{ Hz}$. \\
+4 & Record 60~s P2 sync sweep & {\scriptsize\texttt{ros2 bag record -s mcap ...}} & 10~s static + 3 wrist taps + 40~s figure-8. \\
+5 & Estimate temporal latency & {\scriptsize\texttt{latency\_\allowbreak xcorr.py}} & Peak $r > 0.85$ and delay $\hat{\tau} < 25\text{ ms}$. \\
+6 & Solve Umeyama registration & {\scriptsize\texttt{umeyama\_\allowbreak align.py}} & SVD cond $< 10$ and 3D FK RMSE $< 5.0\text{ mm}$. \\
+7 & Broadcast static alignment & {\scriptsize\texttt{static\_\allowbreak transform\_\allowbreak publisher}} & Optical wrists overlay G1 URDF in RViz2. \\
+8 & Enable safety gate for WP2 & {\scriptsize\texttt{wp1\_\allowbreak safety\_\allowbreak gate.py}} & 0 collision frames; peak step $< 60\text{ mm}$. \\
+\bottomrule
+\end{tabularx}
+\caption{Turnkey eight-step single-session handover checklist for live Unitree~G1 WP1 completion.}
+\label{tab:handover_checklist}
+\end{table}

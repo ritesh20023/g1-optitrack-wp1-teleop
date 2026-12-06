@@ -1,0 +1,146 @@
+\chapter{Engineering Challenges, Root-Cause Analysis, and Resolutions}
+\label{ch:challenges}
+
+Bringing a deterministic 120~Hz optical-to-ROS~2 pipeline online across a Windows/WSL2 workstation required resolving thirteen distinct mechanical, network, middleware, and tracking failure modes. To reflect the actual engineering progression---and to prevent future IROB researchers from repeating the same debugging cycles---this chapter organizes all resolved issues into \textbf{Phase~A (Mechanical Mounts, Network, and Pre-Marker Setup)} and \textbf{Phase~B (Post-Marker Tracking, Filtering, Benchmarking, and Hardware Constraints)}.
+
+\section{Master Troubleshooting Matrix}
+Table~\ref{tab:troubleshooting_matrix} provides a rapid-reference lookup across both phases.
+
+\begin{table}[h!]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.2}
+\begin{tabularx}{\textwidth}{>{\centering\arraybackslash}p{0.55cm} >{\raggedright\arraybackslash}p{1.35cm} >{\raggedright\arraybackslash}p{3.1cm} >{\raggedright\arraybackslash}p{3.9cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{\#} & \textbf{Phase} & \textbf{Failure Mode} & \textbf{Root Cause} & \textbf{Permanent Resolution} \\
+\midrule
+1 & Pre-Marker & 3D CAD mount fit \& rigidity & Marker posts require rigid, non-reflective, asymmetric geometry on curved G1 links. & Iterated custom Fusion~360 mounts; enforced 4-marker torso/head and asymmetric 3-marker wrists. \\
+2 & Pre-Marker & Missing VRPN streams & Legacy VRPN client dropped out across Windows--WSL2 boundary. & Replaced VRPN with custom NatNet SDK~4.5.1 Unicast bridge. \\
+3 & Pre-Marker & Windows--WSL2 firewall block & Windows Defender drops NatNet ports 1510/1511 across Hyper-V vSwitch. & Bound Unicast to \texttt{10.8.9.191}; allowed inbound/outbound NatNet rules. \\
+4 & Pre-Marker & Multicast drops \& blocking I/O & WSL2 drops UDP Multicast; synchronous reads stall \texttt{rclpy.spin()}. & Unicast mode + dedicated daemon receive thread. \\
+5 & Pre-Marker & NatNet SDK \& Z-Up mismatch & Motive defaults to Y-Up; SDK~4.5.1 packet layout differs from legacy clients. & Forced Motive Z-Up (\texttt{REP-103}); pinned NatNet SDK~4.5.1 client. \\
+6 & Pre-Marker & Camera glare \& high residual & Reflective G1/lab surfaces degrade IR centroid triangulation. & Masked IR reflections in Motive; re-wanded 8-camera array to 0.90~mm residual. \\
+7 & Pre-Marker & Silent RViz2 / QoS mismatch & Default \texttt{RELIABLE} subscribers fail QoS match with \texttt{BEST\_EFFORT} bridge. & Standardized \texttt{BEST\_EFFORT} QoS in all nodes and saved \texttt{wp1\_view.rviz}. \\
+8 & Pre-Marker & ROS~2 TF \& clock-sync errors & Unsynchronized timestamps between Motive and ROS~2 broke TF lookups. & Stamped poses with ROS~2 node clock; validated TF tree and node status. \\
+9 & Post-Marker & \texttt{Left\_hand} / \texttt{Right\_hand} swap & Symmetric 3-marker wrist geometry confused Motive's solver. & Shifted 1 marker on \texttt{Left\_hand} by 2--3~cm; tightened \texttt{Max Deflection}. \\
+10 & Post-Marker & Optical noise \& IK jitter & High-frequency optical micro-noise amplified by responsive arm IK. & Added filtering in \texttt{mocap\_to\_g1\_tf.py} / \texttt{g1\_arm\_ik.py}; tuned Motive smoothing. \\
+11 & Post-Marker & Streaming ID drift (\texttt{1012/1013} $\rightarrow$ \texttt{1017/1018}) & Recreating assets in Motive~2.2 increments and locks old IDs. & Runtime \texttt{rb\_names\_json} remapping in \texttt{run\_natnet.sh}. \\
+12 & Post-Marker & Runtime disk I/O jitter & Live CSV writes across WSL2 9P/DrvFs (\texttt{/mnt/c/...}) block callbacks. & Phase-1 RAM buffering; Phase-2 atomic export to Windows. \\
+13 & Post-Marker & Host stalls, occlusions \& G1 offline & WSL2 scheduling pauses; 3-marker occlusion swaps; \texttt{/lowstate} unpowered. & Characterized in P1; velocity gate specified; Ch.~7 calibration scripts ready. \\
+\bottomrule
+\end{tabularx}
+\caption{Master summary of pre-marker and post-marker WP1 engineering challenges.}
+\label{tab:troubleshooting_matrix}
+\end{table}
+
+% =========================================================================
+% PHASE A: PRE-MARKER CHALLENGES
+% =========================================================================
+\section{Phase A: Mechanical Design, Network, and Pre-Marker Setup}
+
+\subsection{Issue 1: 3D CAD Marker Mount Design and Mechanical Rigidity (Fusion 360)}
+\begin{itemize}
+    \item \textbf{Symptom:} Off-the-shelf marker bases could not be mounted securely onto the curved contours of the Unitree G1 head, chest, and wrists without obstructing joint range of motion or causing markers to flex during rapid arm movement.
+    \item \textbf{Root Cause:} Rigid-body optical tracking assumes zero relative displacement between markers in a cluster. Any mount flex, loose strap clearance, or coplanar/symmetric marker placement degrades triangulation residuals and triggers solver identity ambiguity.
+    \item \textbf{Permanent Fix:} Designed custom lightweight marker mounts in \textbf{Autodesk Fusion~360} tailored to the G1 torso (\texttt{Front}, 4 markers), head (\texttt{Head\_marker}, 4 markers), and wrists (\texttt{Left\_hand} and \texttt{Right\_hand}, 3 markers each), enforcing non-coplanar spacing, clear camera line-of-sight, and physical asymmetry between clusters.
+    \item \textbf{Verification:} Static and dynamic P1 benchmarks confirmed sub-millimeter torso baseline rigidity ($353.75 \pm 0.032\text{ mm}$ static; $354.41 \pm 0.707\text{ mm}$ dynamic), validating mechanical mount stiffness.
+\end{itemize}
+
+\subsection{Issue 2: Missing VRPN Streams and Migration to Native NatNet}
+\begin{itemize}
+    \item \textbf{Symptom:} Initial attempts to stream OptiTrack poses into ROS~2 using standard VRPN (\texttt{vrpn\_client\_ros}) resulted in missing streams, intermittent topic dropouts, and silent stalls.
+    \item \textbf{Root Cause:} VRPN relies on legacy network discovery and transport defaults that struggled across the Windows--WSL2 virtualized network layer, while offering limited visibility into Motive~2.2 Streaming IDs and packet-drop telemetry.
+    \item \textbf{Permanent Fix:} Deprecated VRPN in favor of a custom, lightweight Python bridge (\texttt{natnet\_ros2\_bridge.py}) built directly on \textbf{OptiTrack NatNet SDK~4.5.1} over Unicast UDP, exposing explicit frame-rate and drop counters.
+    \item \textbf{Verification:} Eliminated stream dropouts completely, achieving 119.86--120.09~Hz continuous delivery with 0 dropped frames.
+\end{itemize}
+
+\subsection{Issue 3: Windows--WSL2 Virtual Network and Firewall Blocking}
+\begin{itemize}
+    \item \textbf{Symptom:} The Python NatNet client inside Ubuntu (WSL2) initially timed out during handshake and received zero command or data frames from Motive~2.2 running on the same physical Windows host.
+    \item \textbf{Root Cause:} WSL2 operates behind a Hyper-V NAT virtual switch; Windows Defender Firewall treats WSL2 subnet traffic as external and silently drops NatNet command port \texttt{1510} and data port \texttt{1511}.
+    \item \textbf{Permanent Fix:} Added explicit Windows firewall allow-rules for Motive~2.2 and ports \texttt{1510}/\texttt{1511}, and bound Motive's Local Interface to \texttt{10.8.9.191} rather than \texttt{Loopback} (\texttt{127.0.0.1}).
+    \item \textbf{Verification:} Immediate NatNet server description handshake and live frame reception inside WSL2.
+\end{itemize}
+
+\subsection{Issue 4: WSL2 Multicast Packet Drops and Synchronous I/O Stalls}
+\begin{itemize}
+    \item \textbf{Symptom:} Using Motive's default Multicast mode yielded erratic frame rates ($< 60\text{ Hz}$) and multi-second freezes.
+    \item \textbf{Root Cause:} The WSL2 Hyper-V switch drops UDP Multicast groups across the host--VM boundary, and polling UDP sockets synchronously inside \texttt{rclpy.spin()} allowed DDS serialization to stall packet ingestion.
+    \item \textbf{Permanent Fix:} Switched Motive~2.2 to \textbf{Unicast} (\texttt{10.8.9.191}), isolated \texttt{NatNetClient.py} onto a dedicated non-blocking daemon thread, and set ROS~2 publishers to \texttt{BEST\_EFFORT} QoS (\texttt{KEEP\_LAST}, depth~20).
+    \item \textbf{Verification:} Sustained 120~Hz telemetry with 0 dropped frames across 30-second benchmarks.
+\end{itemize}
+
+\subsection{Issue 5: NatNet SDK Version Compatibility and Coordinate Axis Mismatch}
+\begin{itemize}
+    \item \textbf{Symptom:} Early test parses either threw binary unpacking exceptions or rendered rigid bodies rotated $90^\circ$ onto their side in RViz2.
+    \item \textbf{Root Cause:} Legacy NatNet 2.x/3.x wrappers cannot unpack NatNet~4.5.1 rigid-body headers, and Motive defaults to \textbf{Y-Up} whereas ROS~2 (\texttt{REP-103}) and the G1 URDF require \textbf{Z-Up}.
+    \item \textbf{Permanent Fix:} Pinned the official \textbf{NatNet SDK~4.5.1} \texttt{NatNetClient.py} parser and forced Motive's \textbf{Up Axis} to \textbf{Z-Up}.
+    \item \textbf{Verification:} Upward physical marker motion produced clean $+Z$ displacement in \texttt{ros2 topic echo} and RViz2.
+\end{itemize}
+
+\subsection{Issue 6: OptiTrack Arena Calibration, IR Glare, and Ground-Plane Alignment}
+\begin{itemize}
+    \item \textbf{Symptom:} The 8-camera arena exhibited phantom ("ghost") 3D markers and elevated triangulation residuals ($> 2.0\text{ mm}$).
+    \item \textbf{Root Cause:} Reflective metallic surfaces on the Unitree G1 frame and lab fixtures bounced IR illumination back into the cameras, creating false 2D centroids.
+    \item \textbf{Permanent Fix:} Masked static reflective regions in Motive~2.2, locked all 8 cameras to \textbf{120~Hz} (\textbf{250~$\mu$s} exposure), re-wanded the active workspace, and aligned the ground plane with the calibration L-frame.
+    \item \textbf{Verification:} Achieved a calibrated mean 3D triangulation residual of \textbf{0.90~mm} with zero phantom markers.
+\end{itemize}
+
+\subsection{Issue 7: Silent Topic Reception in RViz2 and Subscribers (QoS Mismatch)}
+\begin{itemize}
+    \item \textbf{Symptom:} Active \texttt{/optitrack/<name>/pose} topics appeared in \texttt{ros2 topic list}, yet RViz2 and custom subscribers received zero messages.
+    \item \textbf{Root Cause:} In ROS~2 Humble, a \texttt{BEST\_EFFORT} publisher is incompatible with a default \texttt{RELIABLE} subscriber, causing silent DDS discovery rejection.
+    \item \textbf{Permanent Fix:} Enforced \texttt{ReliabilityPolicy.BEST\_EFFORT} in \texttt{wp1\_instrument\_bench.py} and RViz2 Pose displays, saving the working layout to \texttt{\textasciitilde/wp1\_natnet/wp1\_view.rviz} (launched via \texttt{rviz\_wp1}).
+    \item \textbf{Verification:} Immediate 120~Hz reception and smooth real-time 6-DoF rendering in RViz2.
+\end{itemize}
+
+\subsection{Issue 8: ROS 2 TF Pipeline and Clock-Synchronization Errors}
+\begin{itemize}
+    \item \textbf{Symptom:} Downstream TF lookups (\texttt{mocap\_to\_g1\_tf.py}) threw extrapolation errors ("requested time is in the future/past") when combining optical poses with robot kinematic frames.
+    \item \textbf{Root Cause:} Raw Motive host timestamps were not synchronized to the WSL2 ROS~2 system clock, causing TF2 buffer rejections.
+    \item \textbf{Permanent Fix:} Stamped outgoing \texttt{PoseStamped} messages with the ROS~2 node clock (\texttt{self.get\_clock().now().to\_msg()}) inside \texttt{natnet\_ros2\_bridge.py} and validated active TF frames via \texttt{ros2 run tf2\_tools view\_frames}.
+    \item \textbf{Verification:} Clean, continuous TF tree updates with zero extrapolation warnings.
+\end{itemize}
+
+% =========================================================================
+% PHASE B: POST-MARKER CHALLENGES
+% =========================================================================
+\section{Phase B: Post-Marker Tracking, Filtering, Benchmarking, and Hardware}
+
+\subsection{Issue 9: Rigid-Body Identity Swapping Between 3-Marker Wrists}
+\begin{itemize}
+    \item \textbf{Symptom:} Early captures showed \texttt{Left\_hand} and \texttt{Right\_hand} reporting nearly identical 3D bounding boxes and spontaneously swapping topic identities mid-capture.
+    \item \textbf{Root Cause:} Both 3-marker wrist clusters formed geometrically similar triangles; Motive identifies rigid bodies strictly by pairwise 3D inter-marker distances.
+    \item \textbf{Permanent Fix:} Physically shifted one marker on \texttt{Left\_hand} by \textbf{2--3~cm} to break geometric symmetry, recreated both assets in Motive~2.2, and tightened \texttt{Max Deflection}.
+    \item \textbf{Verification:} Static capture confirmed distinct wrist separation of \textbf{475.14 $\pm$ 0.017~mm} and sub-0.07~mm 3D positional RMS with zero static swaps.
+\end{itemize}
+
+\subsection{Issue 10: Optical Micro-Noise and Arm IK Jitter}
+\begin{itemize}
+    \item \textbf{Symptom:} Feeding raw 120~Hz optical wrist poses directly into the arm inverse kinematics pipeline (\texttt{g1\_arm\_ik.py}) produced high-frequency command jitter.
+    \item \textbf{Root Cause:} Even sub-millimeter optical noise differentiates into noticeable velocity/acceleration spikes when passed unfiltered to a high-gain IK solver.
+    \item \textbf{Permanent Fix:} Tuned OptiTrack Motive smoothing parameters and implemented low-pass pose filtering inside \texttt{mocap\_to\_g1\_tf.py} and \texttt{g1\_arm\_ik.py} to attenuate high-frequency jitter without adding excessive phase lag.
+    \item \textbf{Verification:} Smooth, stable end-effector trajectories confirmed in RViz2 visualization.
+\end{itemize}
+
+\subsection{Issue 11: Motive 2.2 Streaming ID Reassignment}
+\begin{itemize}
+    \item \textbf{Symptom:} Recreating the asymmetric wrist assets caused \texttt{Left\_hand} and \texttt{Right\_hand} to vanish from their original topics and appear as unmapped \texttt{rb\_1017} and \texttt{rb\_1018}.
+    \item \textbf{Root Cause:} Motive~2.2 locks previously used Streaming IDs (\texttt{1012}, \texttt{1013}) when assets are deleted and recreated, incrementing to \texttt{1017} and \texttt{1018}.
+    \item \textbf{Permanent Fix:} Externalized ID mapping via \texttt{rb\_names\_json} in \texttt{run\_natnet.sh} (\texttt{1015:Front}, \texttt{1016:Head\_marker}, \texttt{1017:Left\_hand}, \texttt{1018:Right\_hand}) with automatic fallback publishing for any unmapped ID.
+    \item \textbf{Verification:} Bridge startup log confirmed all four semantic topics active with zero unmapped streams.
+\end{itemize}
+
+\subsection{Issue 12: WSL2-to-Windows Cross-Filesystem I/O Jitter}
+\begin{itemize}
+    \item \textbf{Symptom:} Writing CSV rows directly to \texttt{/mnt/c/Users/Mollia Lab/Downloads/wp1\_data} during 120~Hz capture caused callback delays exceeding 25~ms.
+    \item \textbf{Root Cause:} Per-line writes across WSL2's 9P/DrvFs filesystem bridge incur high syscall latency.
+    \item \textbf{Permanent Fix:} Refactored \texttt{wp1\_instrument\_bench.py} to buffer all samples in RAM during capture (Phase~1) and export CSV/JSON atomically to Windows post-run (Phase~2).
+    \item \textbf{Verification:} Dynamic benchmark achieved \textbf{0 stalls $> 15\text{ ms}$} across 3,625 frames/body ($\Delta t_{\max} = 13.47\text{ ms}$).
+\end{itemize}
+
+\subsection{Issue 13: Host Stalls, Dynamic Occlusions, and Unpowered Unitree G1}
+\begin{itemize}
+    \item \textbf{Symptom:} (a) Two brief WSL2 scheduling stalls occurred in the static run ($t = 9.93\text{ s}, 10.05\text{ s}$); (b) rapid arm crossing caused brief occlusion-induced hand swaps ($\approx 475\text{ mm}$ jumps at $t \approx 6.8\text{--}7.6\text{ s}$, $15.2\text{ s}$, $17.5\text{ s}$); (c) the physical G1 remained unpowered, blocking live \texttt{/lowstate} feedback.
+    \item \textbf{Mitigation \& Handover:} Specified a downstream \textbf{velocity/jump gate} ($> 100\text{ mm/frame}$ rejection) and future 4-marker wrist upgrades for occlusion immunity; completed full standalone \textbf{P1 optical characterization} (Chapter~6) and prepared plug-and-play Umeyama calibration and hand-tap latency scripts (Chapter~7).
+    \end{itemize}

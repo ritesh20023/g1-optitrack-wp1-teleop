@@ -1,0 +1,177 @@
+\chapter{Zero-to-One System Setup and Operator Onboarding}
+\label{ch:onboarding}
+
+This chapter provides a self-contained, reproducible commissioning guide for bringing the WP1 OptiTrack--ROS~2 instrumentation pipeline online from a clean workstation. Every network parameter, Motive~2.2 setting, firewall exception, and WSL2 package dependency documented below reflects the verified laboratory configuration at the Antal Bejczy Center for Intelligent Robotics (iROB).
+
+% =========================================================================
+% SECTION 3.1: PREREQUISITES AND WORKSTATION BASELINE
+% =========================================================================
+\section{Hardware and Host Workstation Prerequisites}
+\label{sec:ch3_prereqs}
+
+Before launching optical calibration or installing ROS~2 middleware, verify that the laboratory workstation and capture arena meet the baseline configuration summarized in Table~\ref{tab:ch3_env_baseline}.
+
+\begin{table}[ht!]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.24}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{3.4cm} >{\raggedright\arraybackslash}p{4.3cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Subsystem} & \textbf{Verified Specification} & \textbf{Operational Role} \\
+\midrule
+Motion Capture Arena & 8-camera OptiTrack optical array & 120~Hz infrared triangulation across $3.39 \times 2.96 \times 1.54\text{ m}$ volume. \\
+Host OS \& MoCap Suite & Windows~11, OptiTrack Motive~2.2 & Camera synchronization, rigid-body solving, and NatNet SDK~4.5.1 streaming. \\
+Calibration Tooling & OptiTrack wand \& CS-200 L-frame & Intrinsic/extrinsic refinement and \texttt{optitrack\_world} ground-plane anchoring. \\
+Host Network Interface & Static LAN IP \texttt{10.8.9.191} & Dedicated Unicast endpoint for NatNet Command (1510) and Data (1511) UDP ports. \\
+Linux Runtime & Ubuntu~22.04 LTS on WSL2 (WSLg) & Hosts the ROS~2 Humble bridge, RViz2 visualizer, and RAM-buffered logger. \\
+ROS~2 Middleware & ROS~2 Humble + \texttt{rmw\_\allowbreak cyclonedds\_\allowbreak cpp} & Low-latency \texttt{BEST\_EFFORT} pose transport and \texttt{TF2} broadcasting. \\
+Target Platform & Unitree~G1 (suspended in safety gantry) & Instrumented with 14 retroreflective markers across 4 rigid-body brackets. \\
+\bottomrule
+\end{tabularx}
+\caption{Baseline hardware, network, and software requirements for WP1 commissioning.}
+\label{tab:ch3_env_baseline}
+\end{table}
+
+% =========================================================================
+% SECTION 3.2: VOLUME CALIBRATION & GROUND-PLANE ANCHORING
+% =========================================================================
+\section{Optical Volume Calibration and Ground-Plane Anchoring}
+\label{sec:ch3_calibration}
+
+High-precision humanoid telemetry requires sub-millimeter camera calibration prior to rigid-body creation. Execute the calibration workflow whenever cameras are bumped, lighting changes significantly, or the reported mean calibration residual drifts above $1.00\text{ mm}$.
+
+\subsection{Pre-Calibration Masking and Camera Settings}
+\begin{enumerate}
+    \item Clear the arena of stray retroreflective tape, glossy metal tools, and reflective clothing.
+    \item Open Motive~2.2, select all eight cameras in the \textbf{Devices} pane, and lock global acquisition parameters to \textbf{Frame Rate = 120~Hz} and \textbf{Exposure = 250~$\mu$s}.
+    \item Switch the viewport to \textbf{2D Camera View}, click \textbf{Mask Visible} in the \textbf{Calibration} pane to block static infrared reflections (e.g., monitor bezels or window glare), and confirm zero unmasked noise blobs remain across all eight feeds.
+\end{enumerate}
+
+\subsection{Wanding and Ground-Plane Registration}
+\begin{enumerate}
+    \item Select the matching OptiTrack calibration wand in the \textbf{Calibration} pane and click \textbf{Start Wanding}.
+    \item Sweep the wand steadily throughout the entire humanoid workspace---covering low knee height ($\approx 0.25\text{ m}$), torso height ($\approx 1.00\text{ m}$), overhead reach ($\approx 1.65\text{ m}$), and outer perimeter corners---until each camera registers at least 3,000--5,000 evenly distributed samples.
+    \item Click \textbf{Calculate} and inspect the solver report. Accept the calibration only when the rating reaches \textbf{Exceptional} with a mean 3D ray residual $\le 1.00\text{ mm}$ (the verified WP1 benchmark baseline achieved $0.90\text{ mm}$). Click \textbf{Apply}.
+    \item Place the \textbf{OptiTrack CS-200} calibration square flat at the desired center of the capture volume (Figure~\ref{fig:optitrack_calibration_setup}). Confirm Motive auto-detects the CS-200 geometry (14~mm markers, 19~mm vertical floor offset) and click \textbf{Set Ground Plane}.
+    \item Remove the CS-200 square from the arena immediately after anchoring so its three markers do not interfere with robot tracking, and save the calibration profile (\texttt{.mcal}).
+\end{enumerate}
+
+After wanding the 8-camera volume, the world coordinate origin and horizontal ground plane (\texttt{optitrack\_world}, Z-Up) are anchored on the arena floor using the OptiTrack CS-200 calibration square (Figure~\ref{fig:optitrack_calibration_setup}).
+
+\begin{figure}[ht!]
+    \centering
+    \begin{subfigure}[b]{0.48\textwidth}
+        \centering
+        \includegraphics[width=\linewidth,height=7.0cm,keepaspectratio]{figures/optitrack_cs200_square.jpg}
+        \caption{OptiTrack CS-200 L-frame alongside custom 3D-printed G1 marker mounts.}
+        \label{fig:optitrack_cs200_square}
+    \end{subfigure}\hfill
+    \begin{subfigure}[b]{0.48\textwidth}
+        \centering
+        \includegraphics[width=\linewidth,height=7.0cm,keepaspectratio]{figures/optitrack_ground_plane.jpg}
+        \caption{CS-200 positioned on the IROB capture-volume floor to set the \texttt{optitrack\_world} origin.}
+        \label{fig:optitrack_ground_plane}
+    \end{subfigure}
+    \caption{Physical ground-plane calibration hardware and arena floor placement used to anchor the Z-Up \texttt{optitrack\_world} reference frame in Motive~2.2.}
+    \label{fig:optitrack_calibration_setup}
+\end{figure}
+
+% =========================================================================
+% SECTION 3.3: RIGID-BODY ASSET CREATION & MOTIVE STREAMING
+% =========================================================================
+\section{Rigid-Body Creation and Motive~2.2 Streaming Configuration}
+\label{sec:ch3_motive_streaming}
+
+\subsection{Asymmetric 14-Marker Asset Registration}
+Position the instrumented Unitree~G1 inside the central high-precision core ($r \le 1.5\text{ m}$ from the CS-200 origin) facing along the arena forward axis. Verify that every marker cluster exhibits an intentionally asymmetric inter-marker spacing so Motive's rigid-body solver cannot suffer 180-degree rotational ambiguity. For each of the four clusters defined in Chapter~2:
+
+\begin{enumerate}
+    \item Lasso-select only the markers belonging to that physical bracket in Motive's 3D viewport: \texttt{Front} (4 chest markers), \texttt{Head\_marker} (4 crown markers), \texttt{Left\_hand} (3 left-wrist markers), and \texttt{Right\_hand} (3 right-wrist markers).
+    \item Right-click the selected markers and choose \textbf{Rigid Body $\rightarrow$ Create From Selected Markers}.
+    \item Rename each asset in the \textbf{Assets} pane to match the exact case-sensitive strings above. The ROS~2 bridge maps incoming NatNet IDs directly to these canonical topic namespaces.
+    \item Verify that each rigid body's mean marker error remains below $1.0\text{ mm}$ at rest and that the \textbf{Minimum Marker Count} is set to 3.
+\end{enumerate}
+
+\subsection{Data Streaming Pane and Windows Firewall Rules}
+WSL2's virtualized NAT switch drops UDP Multicast packets from the Windows host by default (detailed in Chapter~\ref{ch:challenges}). To guarantee deterministic 120~Hz delivery across the Windows--WSL2 boundary, configure Motive's \textbf{Data Streaming} pane strictly according to Table~\ref{tab:ch3_motive_stream}.
+
+\begin{table}[ht!]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.22}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{4.2cm} >{\raggedright\arraybackslash}p{3.4cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Motive Streaming Parameter} & \textbf{Required Value} & \textbf{Engineering Justification} \\
+\midrule
+Broadcast Frame Data & \textbf{ON} & Enables live NatNet~4.5.1 UDP frame transmission. \\
+Local Interface & \texttt{10.8.9.191} & Binds NatNet to the stable host NIC reachable from WSL2. \\
+Transmission Type & \textbf{Unicast} & Bypasses WSL2 virtual switch Multicast packet drops. \\
+Command / Data Ports & \texttt{1510} / \texttt{1511} & Standard NatNet handshake and 120~Hz binary payload ports. \\
+Rigid Bodies & \textbf{ON} & Streams 6-DoF rigid-body position, quaternion, and tracking-valid flags. \\
+Up Axis & \textbf{Z-Up} & Native \texttt{REP-103} alignment; eliminates manual Python axis swaps. \\
+Labeled / Unlabeled Markers & \textbf{OFF} (optional) & Keeps UDP packet payload minimal during 120~Hz WP1 streaming. \\
+\bottomrule
+\end{tabularx}
+\caption{Verified Motive~2.2 Data Streaming configuration for zero-drop WSL2 transport.}
+\label{tab:ch3_motive_stream}
+\end{table}
+
+On the Windows~11 host, create explicit inbound and outbound Windows Defender Firewall rules allowing \textbf{UDP ports 1510 and 1511} (Private and Domain profiles) from an elevated PowerShell prompt:
+
+\begin{lstlisting}[language=bash, breaklines=true, caption={Windows PowerShell firewall exceptions for NatNet Unicast UDP streaming.}]
+New-NetFirewallRule -DisplayName "OptiTrack NatNet UDP In"  -Direction Inbound  -Protocol UDP -LocalPort 1510,1511 -Action Allow
+New-NetFirewallRule -DisplayName "OptiTrack NatNet UDP Out" -Direction Outbound -Protocol UDP -LocalPort 1510,1511 -Action Allow
+\end{lstlisting}
+
+% =========================================================================
+% SECTION 3.4: WSL2, ROS 2 HUMBLE, AND CYCLONEDDS PROVISIONING
+% =========================================================================
+\section{WSL2, ROS~2 Humble, and CycloneDDS Provisioning}
+\label{sec:ch3_wsl_ros2}
+
+Execute the commands below inside an Ubuntu~22.04 WSL2 terminal to provision the ROS~2 Humble environment, CycloneDDS RMW layer, RViz2 visualization tools, and Python numerical analysis dependencies.
+
+\begin{lstlisting}[language=bash, breaklines=true, caption={One-time Ubuntu~22.04 WSL2 provisioning for ROS~2 Humble and WP1 Python tooling.}]
+# 1. Update apt index and verify UTF-8 locale
+sudo apt update && sudo apt install -y locales curl gnupg lsb-release
+sudo locale-gen en_US en_US.UTF-8
+
+# 2. Install ROS 2 Humble Desktop, CycloneDDS RMW, and TF2 tools
+sudo apt install -y \
+    ros-humble-desktop \
+    ros-humble-rmw-cyclonedds-cpp \
+    ros-humble-tf2-ros \
+    ros-humble-tf2-tools \
+    python3-pip
+
+# 3. Install Python analytics and plotting stack
+pip3 install --user numpy pandas scipy matplotlib
+
+# 4. Create the WP1 runtime workspace and verify Windows data mount
+mkdir -p ~/wp1_natnet/config
+ls -ld "/mnt/c/Users/Mollia Lab/Downloads/wp1_data"
+\end{lstlisting}
+
+Append the persistent environment exports and operator aliases archived in Appendix~\ref{app:code} to \texttt{\textasciitilde/.bashrc}, reload the shell with \texttt{source \textasciitilde/.bashrc}, and verify basic Layer-3 reachability from WSL2 to the Motive host:
+
+\begin{lstlisting}[language=bash, breaklines=true, caption={Verifying host reachability and active ROS~2 middleware inside WSL2.}]
+ping -c 3 10.8.9.191
+printenv RMW_IMPLEMENTATION ROS_DOMAIN_ID
+# Expected: rmw_cyclonedds_cpp and 0
+\end{lstlisting}
+
+% =========================================================================
+% SECTION 3.5: OPERATOR FIRST-RUN ACCEPTANCE CHECKLIST
+% =========================================================================
+\section{First-Run Verification Checklist}
+\label{sec:ch3_checklist}
+
+Before executing characterization benchmarks (Chapter~\ref{ch:results}) or connecting the powered Unitree~G1 (Chapter~\ref{ch:roadmap}), a new operator must verify all five acceptance gates below (see Appendix~\ref{app:runbook} for the condensed benchside runbook):
+
+\begin{enumerate}
+    \item \textbf{Optical Health:} Motive~2.2 reports calibration residual $\le 1.00\text{ mm}$, frame rate locked to 120~Hz, and solid green tracking on all four rigid bodies (14/14 markers visible).
+    \item \textbf{Transport Handshake:} Launching \texttt{wp1\_bridge} establishes a Unicast NatNet~4.5.1 session with \texttt{10.8.9.191} and prints \texttt{4/4 active bodies} at $\approx 120.0\text{ Hz}$ with 0 dropped frames.
+    \item \textbf{ROS~2 Topic Discovery:} \texttt{ros2 topic list | grep optitrack} returns all four \texttt{/\allowbreak optitrack/\allowbreak <Body>/\allowbreak pose} topics, and \texttt{ros2 topic info -v} confirms \texttt{BEST\_EFFORT} reliability.
+    \item \textbf{REP-103 Z-Up Sanity Check:} \texttt{ros2 topic echo /optitrack/Front/pose --once} shows \texttt{position.z} $\approx 1.02\text{ m}$ and \texttt{Head\_marker} \texttt{position.z} $\approx 1.35\text{ m}$ with unit quaternion norm $\|\mathbf{q}\|_2 = 1.000 \pm 10^{-4}$.
+    \item \textbf{Visual Confirmation:} Launching \texttt{rviz\_wp1} via WSLg renders all four moving TF coordinate frames aligned with the Unitree~G1 URDF model over the \texttt{optitrack\_world} floor grid.
+\end{enumerate}

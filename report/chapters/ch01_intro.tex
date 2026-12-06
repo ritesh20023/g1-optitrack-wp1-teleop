@@ -1,0 +1,66 @@
+\chapter{Introduction and Scope}
+\label{ch:intro}
+
+\section{Objective}
+Work Package~1 (WP1) establishes a deterministic, 120~Hz optical motion-capture and ROS~2 telemetry pipeline for the \textbf{Unitree G1} humanoid robot at IROB, Óbuda University. Before closed-loop whole-body teleoperation (OptiTrack + Meta Quest~3 $\rightarrow$ Unitree G1) can be evaluated, the optical sensing and transport layer must be verified for packet loss, timing jitter, static noise floor, and rigid-body stability.
+
+\section{WP1 Quantitative Targets and Achieved Results}
+Table~\ref{tab:wp1_kpis} lists the engineering KPIs defined for WP1 alongside the experimentally verified P1 results.
+
+\begin{table}[h!]
+\centering
+\small
+\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{3.0cm} >{\raggedright\arraybackslash}p{2.3cm} >{\raggedright\arraybackslash}p{3.0cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Metric} & \textbf{Target} & \textbf{Achieved (P1)} & \textbf{Purpose} \\
+\midrule
+Streaming Rate & 120~Hz & 119.86--120.09~Hz & Matches OptiTrack camera rate without decimation. \\
+Packet Loss & 0\% & 0 dropped frames & Prevents state-estimator jumps during captures. \\
+Transport Jitter ($\Delta t$) & p99 $< 15\text{ ms}$ & 9.01--12.45~ms & Ensures deterministic delivery to ROS~2 nodes. \\
+Static Pos. Noise & $< 0.50\text{ mm}$ RMS & 0.013--0.060~mm & Sub-millimeter ground-truth resolution. \\
+Static Rot. Noise & $< 0.50^\circ$ RMS & 0.011--0.171$^\circ$ & Accurate wrist/head orientation tracking. \\
+Torso Rigidity & $< 1.0\text{ mm}$ std & 0.032~mm (static) \newline 0.707~mm (dyn.) & Validates rigid mount stability (\texttt{Front} $\leftrightarrow$ \texttt{Head}). \\
+Temporal Sync & $< 5.0\text{ ms}$ & Ready (G1 off) & Aligns optical stream with \texttt{/lowstate} FK. \\
+End-to-End Latency & $< 40.0\text{ ms}$ & Ready (G1 off) & Keeps teleoperation lag imperceptible. \\
+\bottomrule
+\end{tabularx}
+\caption{WP1 performance targets and verified P1 benchmark results.}
+\label{tab:wp1_kpis}
+\end{table}
+
+\section{Deliverable Boundary}
+During the traineeship, all optical, network, ROS~2, and benchmarking subsystems were completed and verified. Because the physical Unitree G1 remained unpowered during the final experimental window, live \texttt{/lowstate} tests (Umeyama spatial calibration and hand-tap cross-correlation) were prepared as ready-to-run scripts rather than executed live. Table~\ref{tab:wp1_status} defines the exact handover boundary.
+
+\begin{table}[h!]
+\centering
+\small
+\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{4.3cm} >{\centering\arraybackslash}p{2.2cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{WP1 Component} & \textbf{Status} & \textbf{Handover Artifact} \\
+\midrule
+OptiTrack 8-Camera Motive~2.2 & Completed & 120~Hz, Z-Up, 0.90~mm residual, 4 rigid bodies. \\
+NatNet--ROS~2 Unicast Bridge & Completed & \texttt{natnet\_ros2\_bridge.py}, \texttt{run\_natnet.sh} (0 drops). \\
+Zero-I/O-Jitter Benchmark Tool & Completed & \texttt{wp1\_instrument\_bench.py} (RAM-buffered CSV/JSON). \\
+P1 Static \& Dynamic Datasets & Completed & Verified raw CSVs + analysis plots. \\
+Troubleshooting \& Runbook & Completed & \texttt{g1\_optitrack\_runbook.md} + GitHub repo. \\
+Umeyama Calibration ($T_{B,RB}$) & Ready to Run & Offline script ready; requires powered G1 \texttt{/lowstate}. \\
+Hand-Tap Latency Sync & Ready to Run & Protocol + script ready in Chapter~7. \\
+\bottomrule
+\end{tabularx}
+\caption{WP1 completion status and handover boundary.}
+\label{tab:wp1_status}
+\end{table}
+
+\section{Report Structure}
+This report is organized so any lab member can reproduce the setup from scratch and continue directly into G1 integration:
+\begin{itemize}
+    \item \textbf{Chapter~2:} System architecture, network topology, coordinate frames, and marker geometry.
+    \item \textbf{Chapter~3:} Step-by-step cold-start setup manual (Motive~2.2, WSL2, ROS~2 Humble, RViz2).
+    \item \textbf{Chapter~4:} Software implementation (\texttt{natnet\_ros2\_bridge.py} and \texttt{wp1\_instrument\_bench.py}).
+    \item \textbf{Chapter~5:} Engineering problems encountered, root-cause diagnostics, and permanent fixes.
+    \item \textbf{Chapter~6:} P1 static and dynamic experimental results, tables, and plots.
+    \item \textbf{Chapter~7:} Plug-and-play procedure for G1 \texttt{/lowstate} Umeyama calibration and latency testing.
+    \item \textbf{Appendices:} Full operational runbook, CSV/JSON data dictionary, and source code listings.
+\end{itemize}

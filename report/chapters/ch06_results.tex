@@ -1,0 +1,294 @@
+\chapter{WP1 Optical Characterization and Experimental Results}
+\label{ch:results}
+
+This chapter presents the standalone P1 optical and transport characterization of the 120~Hz OptiTrack--ROS~2 instrumentation pipeline. All datasets were acquired using the RAM-buffered benchmarking tool \texttt{wp1\_instrument\_bench.py} across four Unitree~G1 rigid bodies (\texttt{Front}, \texttt{Head\_marker}, \texttt{Left\_hand}, \texttt{Right\_hand}; 14 passive markers total) inside the 8-camera IROB arena (calibrated mean triangulation residual: \textbf{0.90~mm}).
+
+Beyond headline averages, this evaluation performs percentile-level timing forensics, static tail-error characterization, mechanical mount rigidity verification, dynamic occlusion-hold and wrist-collision analysis, offline teleoperation safety-gate simulation, and a 10-zone spatial precision sweep across the full capture room.
+
+% =========================================================================
+% SECTION 6.1: PROTOCOL & DATASET INVENTORY
+% =========================================================================
+\section{Experimental Protocol and Dataset Inventory}
+To separate intrinsic optical and transport noise from motion-induced occlusion and hypervisor scheduling artifacts, two 30-second datasets were recorded back-to-back under locked camera settings (120~Hz shutter, 250~$\mu$s exposure, Z-Up \texttt{REP-103} streaming, \texttt{BEST\_EFFORT} QoS) and archived in \texttt{Downloads\textbackslash wp1\_data}. Table~\ref{tab:dataset_inventory} summarizes both datasets and their active (non-frozen) frame ratios.
+
+\begin{table}[h!]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{2.9cm} >{\centering\arraybackslash}p{1.3cm} >{\centering\arraybackslash}p{2.3cm} >{\centering\arraybackslash}p{2.1cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Dataset Tag} & \textbf{Duration} & \textbf{Samples / Body} & \textbf{Active Frames} & \textbf{Experimental Condition} \\
+\midrule
+\texttt{static\_clean} & 30.0~s & $3{,}618$ (all 4) & 100.00\% (all 4) & Robot stationary inside arena core; isolates intrinsic 3D positional/angular noise floor, resting baselines, and baseline transport jitter. \\
+\texttt{dynamic\_disturbed} & 30.0~s & $3{,}625$ ($3{,}624$ R\_hand) & 79.55--99.56\% & Vigorous manual arm/torso excitation and rapid arm crossing; stresses transport determinism, mount rigidity, and 3-marker occlusion recovery. \\
+\bottomrule
+\end{tabularx}
+\caption{Verified P1 benchmark datasets acquired via \texttt{wp1\_instrument\_bench.py}.}
+\label{tab:dataset_inventory}
+\end{table}
+
+% =========================================================================
+% SECTION 6.2: TRANSPORT DETERMINISM & PACKET COALESCING
+% =========================================================================
+\section{Transport Determinism, Jitter, and Packet-Coalescing Analysis}
+Inter-frame arrival intervals ($\Delta t_i = t_i - t_{i-1}$) were evaluated from the monotonic subscriber clock (\texttt{rx\_mono\_s}) to measure true Windows--WSL2--ROS~2 transport determinism without NTP wall-clock jumps. Table~\ref{tab:transport_metrics} reports the full percentile distribution across both datasets for the reference torso stream (\texttt{Front}) alongside worst-case cross-body bounds.
+
+\begin{table}[h!]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.22}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{3.4cm} >{\centering\arraybackslash}p{1.9cm} >{\centering\arraybackslash}p{2.7cm} >{\centering\arraybackslash}p{2.7cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Transport Metric} & \textbf{WP1 Target} & \textbf{\texttt{static\_clean}} & \textbf{\texttt{dynamic\_disturbed}} & \textbf{Assessment} \\
+\midrule
+Effective Rate (Hz) & 120.0~Hz & 119.86~Hz & 120.05--120.09~Hz & Pass (shutter-locked). \\
+Dropped NatNet Frames & 0 & 0 & 0 & Pass (0\% packet loss). \\
+$\Delta t$ Mean / Median (ms) & 8.33~ms & 8.343 / 8.330 & 8.327 / 8.335 & Pass (exact 120~Hz period). \\
+$\Delta t$ Std.\ Dev.\ (ms) & $< 2.0\text{ ms}$ & 0.896--0.916 & 1.226--1.249 & Pass (tight dispersion). \\
+$\Delta t$ p01 / p05 (ms) & -- & 7.634 / 7.902 & 4.134 / 7.422 & Lower tail shows coalescing. \\
+$\Delta t$ p95 (ms) & $< 12.0\text{ ms}$ & 8.765--8.892 & 9.205--9.421 & Pass (well below limit). \\
+$\Delta t$ p99 (ms) & $< 15.0\text{ ms}$ & 9.010--9.192 & 12.421--12.445 & Pass (deterministic). \\
+$\Delta t$ p99.9 (ms) & -- & 12.354 & 12.772 & Stable upper tail. \\
+$\Delta t_{\max}$ (ms) & -- & 54.460 & 13.468 & Zero stalls in dynamic run. \\
+Stalls ($> 15.0\text{ ms}$) & 0 stalls & 2 pauses & \textbf{0 stalls} & RAM buffering removed I/O spikes. \\
+\bottomrule
+\end{tabularx}
+\caption{Full percentile transport timing and jitter characterization (\texttt{Front} reference quantiles; ranges span all four rigid bodies).}
+\label{tab:transport_metrics}
+\end{table}
+
+\begin{figure}[h!]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/p1_timing_jitter.jpg}
+\caption{Inter-frame arrival interval ($\Delta t$) time-series (left) and 4--15~ms zoomed probability density histogram (right) for \texttt{Front} across \texttt{static\_clean} and \texttt{dynamic\_disturbed}.}
+\label{fig:timing_jitter}
+\end{figure}
+
+\subsection{Hypervisor Preemption vs.\ Virtual-Switch Packet Coalescing}
+Inspecting Figure~\ref{fig:timing_jitter} reveals two distinct, non-fatal OS-level timing signatures inherent to running ROS~2 Humble inside WSL2 on a non-real-time Windows host:
+\begin{enumerate}
+    \item \textbf{Isolated Host Preemption (\texttt{static\_clean}):} Across 3,617 inter-frame intervals, 99.55\% fell tightly inside $[6.0, 11.0]\text{ ms}$. Exactly two stalls exceeded 15~ms: a $54.42\text{ ms}$ pause at $t = 9.99\text{ s}$ followed immediately by a $21.61\text{ ms}$ recovery interval at $t = 10.07\text{ s}$. Because the NatNet frame counter registered \textbf{0 dropped packets}, the packets were buffered by the Windows UDP stack during a transient Hyper-V scheduling pause and drained immediately afterward.
+    \item \textbf{Symmetric Timer-Tick Coalescing (\texttt{dynamic\_disturbed}):} Eliminating live cross-filesystem CSV writes (Chapter~\ref{ch:software}) yielded \textbf{0 stalls $> 15\text{ ms}$} across all 3,625 frames ($\Delta t_{\max} = 13.128\text{ ms}$ on \texttt{Front}; $13.468\text{ ms}$ on \texttt{Right\_hand}). However, after $t \approx 19\text{ s}$, the histogram develops symmetric side-lobes near $4.1\text{ ms}$ and $12.4\text{ ms}$: \textbf{166 frames (4.58\%)} arrived in $< 6.0\text{ ms}$ while \textbf{163 frames (4.50\%)} arrived in $11.0\text{--}15.0\text{ ms}$. This near 1-to-1 pairing ($\approx 8.33 \pm 4.1\text{ ms}$) confirms virtual-switch interrupt coalescing---a frame delayed by $\approx 4\text{ ms}$ is immediately followed by the next frame $\approx 4\text{ ms}$ early, preserving exact 120.09~Hz average throughput with zero cumulative clock drift.
+\end{enumerate}
+
+% =========================================================================
+% SECTION 6.3: STATIC NOISE FLOOR & TAIL-ERROR ANALYSIS
+% =========================================================================
+\section{Static Optical Noise Floor and Tail-Error Analysis (\texttt{static\_clean})}
+With the Unitree~G1 stationary ($n = 3{,}618$ frames/body), 3D positional dispersion (Euclidean norm from the per-body run mean) and geodesic angular dispersion (quaternion hemisphere-aligned angle from the mean unit quaternion, Chapter~\ref{ch:arch}) establish the intrinsic spatial resolution of the system. Table~\ref{tab:static_noise} reports both RMS figures and extreme-tail quantiles (`p50`, `p95`, `p99`, `max`).
+
+\begin{table}[h!]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.22}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{2.1cm} >{\centering\arraybackslash}p{1.6cm} >{\centering\arraybackslash}p{2.9cm} >{\centering\arraybackslash}p{2.8cm} >{\centering\arraybackslash}p{1.6cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Rigid Body} & \textbf{3D RMS (mm)} & \textbf{$\sigma_{x,y,z}$ (mm)} & \textbf{Pos.\ p50 / p99 / Max (mm)} & \textbf{Rot.\ RMS ($^\circ$)} & \textbf{Rot.\ p99 / Max ($^\circ$)} \\
+\midrule
+\texttt{Front} (4) & 0.0143 & (0.0074, 0.0080, 0.0093) & 0.0111 / 0.0396 / 0.0679 & 0.0121 & 0.0322 / 0.0426 \\
+\texttt{Head\_marker} (4) & 0.0573 & (0.0310, 0.0397, 0.0273) & 0.0200 / 0.3151 / 0.4286 & 0.1457 & 0.4812 / 0.5088 \\
+\texttt{Left\_hand} (3) & 0.0602 & (0.0277, 0.0487, 0.0220) & 0.0110 / 0.4198 / 0.4422 & 0.1714 & 1.1978 / 1.2594 \\
+\texttt{Right\_hand} (3) & 0.0129 & (0.0077, 0.0076, 0.0071) & 0.0099 / 0.0298 / 0.0477 & 0.0111 & 0.0312 / 0.0503 \\
+\midrule
+\textbf{Overall} & \textbf{0.013--0.060} & \textbf{All $< 0.05\text{ mm}$} & \textbf{All Max $< 0.45\text{ mm}$} & \textbf{0.011--0.171} & \textbf{All RMS $< 0.50^\circ$} \\
+\bottomrule
+\end{tabularx}
+\caption{Static 3D positional and geodesic rotational noise floor with tail quantiles (\texttt{static\_clean}, $n = 3{,}618$; marker count in parentheses).}
+\label{tab:static_noise}
+\end{table}
+
+\begin{figure}[h!]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/p1_static_noise.jpg}
+\caption{Static 3D positional deviation (top) and geodesic rotational deviation (bottom) over 30~s for all four rigid bodies during \texttt{static\_clean}.}
+\label{fig:static_noise}
+\end{figure}
+
+\subsection{Micro-Spike Mechanics: Gaussian Floor vs.\ Single-Camera Ray Flicker}
+Comparing median (`p50`) against `p99` and `max` errors in Table~\ref{tab:static_noise} and Figure~\ref{fig:static_noise} explains why \texttt{Head\_marker} and \texttt{Left\_hand} exhibit roughly $4\times$ higher RMS than \texttt{Front} and \texttt{Right\_hand} despite sharing nearly identical median noise ($\text{p50} \in [0.0099, 0.0200]\text{ mm}$):
+\begin{itemize}
+    \item \textbf{Gaussian-Pure Bodies (\texttt{Front}, \texttt{Right\_hand}):} Registered \textbf{0.00\%} of frames exceeding $0.10\text{ mm}$ ($\text{max} = 0.0679\text{ mm}$ and $0.0477\text{ mm}$, respectively), with rotational excursions bounded below $0.051^\circ$ for the entire 30-second run.
+    \item \textbf{Single-Camera Ray Flicker (\texttt{Head\_marker}, \texttt{Left\_hand}):} Experienced discrete, quantized perturbations when one marginal camera momentarily dropped or re-weighted a single marker centroid: \texttt{Head\_marker} exceeded $0.10\text{ mm}$ on \textbf{401 frames (11.08\%)} peaking at $0.4286\text{ mm}$ ($0.509^\circ$), while \texttt{Left\_hand} exceeded $0.10\text{ mm}$ on \textbf{72 frames (1.99\%)} peaking at $0.4422\text{ mm}$ ($1.259^\circ$). Because even these worst-case peaks remain below the $0.50\text{ mm}$ WP1 RMS target, a lightweight low-pass filter in \texttt{mocap\_to\_g1\_tf.py} fully suppresses them before inverse kinematics.
+\end{itemize}
+
+% =========================================================================
+% SECTION 6.4: MECHANICAL RIGIDITY & INTER-BODY BASELINES
+% =========================================================================
+\section{Mechanical Rigidity and Synchronized Inter-Body Baselines}
+To validate both the custom Autodesk Fusion~360 marker mounts and Motive's rigid-body solver independent of global arena drift, synchronized Euclidean baselines were computed by inner-joining rigid-body pairs on \texttt{stamp\_ns}:
+\begin{equation}
+    d_{AB}(t) = \left\| \mathbf{p}_{\mathcal{W},A}(t) - \mathbf{p}_{\mathcal{W},B}(t) \right\|_2.
+\end{equation}
+Table~\ref{tab:baseline_rigidity} reports all four pairwise baselines across both datasets, and Figure~\ref{fig:torso_baseline} plots the mechanically rigid torso-to-head span (\texttt{Front} $\leftrightarrow$ \texttt{Head\_marker}).
+
+\begin{table}[h!]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{3.4cm} >{\centering\arraybackslash}p{3.1cm} >{\centering\arraybackslash}p{3.2cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Inter-Body Pair} & \textbf{\texttt{static\_clean} (mm)} & \textbf{\texttt{dynamic\_disturbed} (mm)} & \textbf{Engineering Interpretation} \\
+\midrule
+\texttt{Front} $\leftrightarrow$ \texttt{Head\_marker} & $353.749 \pm 0.0319$ (p99: 0.213) & $354.410 \pm 0.7069$ (p99: 2.210) & Sub-millimeter rigidity ($< 1.0\text{ mm}$ KPI); confirms zero mount flex and full swap immunity. \\
+\texttt{Front} $\leftrightarrow$ \texttt{Left\_hand} & $437.860 \pm 0.0167$ (p99: 0.101) & $431.871 \pm 58.4948$ (p99: 237.86) & Resting arm span; large dynamic range under manual excitation. \\
+\texttt{Front} $\leftrightarrow$ \texttt{Right\_hand} & $452.825 \pm 0.0126$ (p99: 0.038) & $452.357 \pm 8.8695$ (p99: 35.86) & Resting arm span; moderate dynamic excitation. \\
+\texttt{Left\_hand} $\leftrightarrow$ \texttt{Right\_hand} & $475.141 \pm 0.0165$ (p99: 0.105) & $477.249 \pm 88.5096$ (p99: 474.88) & Asymmetric wrists eliminate static swaps; dynamic p99 reflects brief collision overlap. \\
+\bottomrule
+\end{tabularx}
+\caption{Synchronized inter-body Euclidean baseline stability across static ($n=3{,}618$) and dynamic ($n=3{,}624$--$3{,}625$) captures.}
+\label{tab:baseline_rigidity}
+\end{table}
+
+\begin{figure}[h!]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/p1_torso_baseline.jpg}
+\caption{Mechanically rigid torso-to-head baseline (\texttt{Front} $\leftrightarrow$ \texttt{Head\_marker}) under static ($353.75 \pm 0.032\text{ mm}$, left) and dynamic ($354.41 \pm 0.707\text{ mm}$, right) conditions.}
+\label{fig:torso_baseline}
+\end{figure}
+
+\paragraph{Mount Rigidity Verification:} Under static conditions, all four pairwise distances exhibited standard deviations between $0.0126\text{ mm}$ and $0.0319\text{ mm}$ ($12.6\text{--}31.9\,\mu\text{m}$). Under aggressive manual excitation (\texttt{dynamic\_disturbed}), the rigid \texttt{Front} $\leftrightarrow$ \texttt{Head\_marker} span shifted by only $+0.661\text{ mm}$ in mean ($353.749 \rightarrow 354.410\text{ mm}$) with a standard deviation of \textbf{0.7069~mm} (well within the $1.0\text{ mm}$ WP1 rigidity KPI), directly verifying the structural stiffness of the custom Fusion~360 marker mounts.
+
+% =========================================================================
+% SECTION 6.5: DYNAMIC FORENSICS & SAFETY-GATE SIMULATION
+% =========================================================================
+\section{Dynamic Excitation, Occlusion Forensics, and Safety-Gate Design}
+During \texttt{dynamic\_disturbed}, rapid manual arm crossing and torso shaking intentionally stressed line-of-sight across the 8-camera array. Forensic frame-by-frame inspection of the raw CSV isolates exact occlusion-hold durations, inter-hand solver collisions, and the quantitative behavior of downstream safety filtering.
+
+\subsection{Dynamic Kinematic Envelope and Occlusion-Hold Statistics}
+When fewer than 3 markers remain visible on a rigid body, Motive~2.2 holds the last valid pose (producing exact zero-displacement transitions, $\|\Delta \mathbf{p}\|_2 = 0$) until re-acquisition. Table~\ref{tab:dynamic_forensics} compares dynamic kinematics, frozen occlusion holds, and discontinuous jumps ($> 100\text{ mm/frame}$) across all four bodies.
+
+\begin{table}[h!]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.22}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{2.2cm} >{\centering\arraybackslash}p{1.6cm} >{\centering\arraybackslash}p{1.6cm} >{\centering\arraybackslash}p{1.9cm} >{\centering\arraybackslash}p{2.7cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Rigid Body} & \textbf{3D RMS (mm)} & \textbf{p95 Vel.\ (m/s)} & \textbf{Max Step (mm)} & \textbf{Frozen Holds (Max Hold)} & \textbf{Jumps $> 100\text{ mm}$} \\
+\midrule
+\texttt{Front} (4) & 13.90 & 0.096 & 3.18 & 16 frames / 0.44\% (133~ms) & \textbf{0} (swap-immune) \\
+\texttt{Head\_marker} (4) & 10.12 & 0.111 & 14.68 & 559 frames / 15.42\% (3.37~s) & \textbf{0} (swap-immune) \\
+\texttt{Left\_hand} (3) & 167.84 & 0.332 & 580.94 & 741 frames / 20.45\% (950~ms) & \textbf{13} (11 swaps + re-acq) \\
+\texttt{Right\_hand} (3) & 108.01 & 0.208 & 784.52 & 354 frames / 9.77\% (1.15~s) & \textbf{10} (swaps/outliers) \\
+\bottomrule
+\end{tabularx}
+\caption{Per-body dynamic kinematics, occlusion-hold counts, and discontinuous jump forensics (\texttt{dynamic\_disturbed}).}
+\label{tab:dynamic_forensics}
+\end{table}
+
+Two critical architectural takeaways emerge from Table~\ref{tab:dynamic_forensics}:
+\begin{enumerate}
+    \item \textbf{4-Marker Redundancy Eliminates Swaps:} Even when \texttt{Head\_marker} experienced 15.42\% occluded hold frames (up to $3.37\text{ s}$ continuous blockage during overhead interference), its 4-marker geometry yielded \textbf{0 jumps $> 100\text{ mm}$} and \textbf{0 identity swaps} upon re-acquisition. \texttt{Front} remained continuously visible for 99.56\% of the run ($\text{max step} = 3.18\text{ mm}$).
+    \item \textbf{3-Marker Wrists Suffer Duplicate-Assignment Collisions:} Across the 30-second run, \texttt{Left\_hand} and \texttt{Right\_hand} collapsed to $< 50\text{ mm}$ separation (minimum separation \textbf{0.23~mm}) on exactly \textbf{52 frames (1.43\% of capture)}, concentrated inside three brief occlusion windows: $t \in [6.69, 7.58]\text{ s}$ (19 frames), $t \in [15.14, 15.24]\text{ s}$ (13 frames), and $t \in [17.02, 17.64]\text{ s}$ (20 frames). During these windows, Motive temporarily assigned both 3-marker assets to the same unobstructed wrist cluster, producing the $\approx 475\text{ mm}$ jumps visible in Table~\ref{tab:baseline_rigidity}.
+\end{enumerate}
+
+\subsection{Offline Safety-Gate Simulation and Two-Stage Filter Specification}
+To design a safe teleoperation guard for WP2, a naive stateful velocity/jump gate---rejecting any frame exceeding $\|\mathbf{p}_k(t_i) - \mathbf{p}_{k,\text{valid}}\|_2 > 0.10\text{ m}$ ($> 12\text{ m/s}$ at 120~Hz) and holding $\mathbf{p}_{k,\text{valid}}$ indefinitely---was simulated offline against the raw \texttt{dynamic\_disturbed} CSV:
+\begin{itemize}
+    \item \textbf{Success on \texttt{Right\_hand}:} Rejected exactly \textbf{128 anomalous frames (3.53\%)} across 5 brief intervals ($25\text{--}725\text{ ms}$), cutting the worst-case single-frame step from \textbf{784.52~mm} down to \textbf{23.74~mm} and reducing spurious 3D RMS from $108.01\text{ mm}$ to $64.76\text{ mm}$.
+    \item \textbf{Deadlock Failure Mode on \texttt{Left\_hand}:} During an occluded hold prior to $t = 12.257\text{ s}$, the operator moved the left arm by $266.8\text{ mm}$. When tracking resumed legitimately at the new pose, the naive gate mistook the $266.8\text{ mm}$ post-occlusion re-acquisition step for a permanent swap and deadlocked for the rest of the run (rejecting 62.32\% of frames).
+\end{itemize}
+
+\paragraph{Validated Two-Stage WP2 Safety Gate:} Based directly on this simulation, downstream controllers (\texttt{mocap\_to\_g1\_tf.py} / \texttt{g1\_arm\_ik.py}) must implement a \textbf{two-stage guard} rather than a naive infinite hold:
+\begin{equation}
+    \text{Reject if } \left(\|\mathbf{p}_k(t_i) - \mathbf{p}_{k,\text{valid}}\|_2 > 0.10\text{ m}\right) \;\lor\; \left(\|\mathbf{p}_{L}(t_i) - \mathbf{p}_{R}(t_i)\|_2 < 0.08\text{ m}\right),
+\end{equation}
+paired with a \textbf{bounded re-acquisition confirmation state}: if a rejected candidate cluster remains internally smooth ($\|\Delta \mathbf{p}\|_2 < 0.025\text{ m/frame}$) and collision-free ($d_{LR} \ge 0.08\text{ m}$) for $K = 10$ consecutive frames ($\approx 83\text{ ms}$), the filter accepts the re-acquired pose via a $200\text{ ms}$ slew-rate ramp to prevent torque spikes. In hardware, upgrading both wrists from 3 to 4 asymmetric markers eliminates the root cause altogether.
+
+% =========================================================================
+% SECTION 6.6: CAPTURE VOLUME & 10-ZONE SPATIAL PRECISION
+% =========================================================================
+\section{Capture Volume Coverage and Spatial Precision}
+Optical motion-capture precision varies spatially across the arena according to camera overlap and triangulation ray angles. Two complementary spatial evaluations were conducted: (1) a 10-zone static marker sweep spanning $3.39 \times 2.96 \times 1.54\text{ m}$ across the room, and (2) in-volume tracking precision across the active Unitree~G1 operating envelope.
+
+\subsection{Full-Arena 10-Zone Spatial Precision Heatmap}
+Ten static takes (403--927 frames each; 7,954 frames total) were sampled across the floor ($X \in [-1.837, 1.548]\text{ m}$, $Z \in [-1.888, 1.075]\text{ m}$) and across heights from $0.575\text{ m}$ to $2.110\text{ m}$ using \texttt{plot\_heatmap.py}. Table~\ref{tab:arena_sweep} lists the measured mean marker error and positional jitter at each zone, and Figure~\ref{fig:capture_volume_heatmap} renders the 3D volume alongside the interpolated top-down floor heatmap.
+
+\begin{table}[h!]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.2}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{2.9cm} >{\centering\arraybackslash}p{1.4cm} >{\centering\arraybackslash}p{1.4cm} >{\centering\arraybackslash}p{1.5cm} >{\centering\arraybackslash}p{1.6cm} >{\centering\arraybackslash}p{1.6cm} >{\centering\arraybackslash}X}
+\toprule
+\textbf{Zone / File} & \textbf{$X$ (m)} & \textbf{$Z$ (m)} & \textbf{Height (m)} & \textbf{Error (mm)} & \textbf{Jitter (mm)} & \textbf{Frames} \\
+\midrule
+\texttt{PM\_001.csv} & $-0.914$ & $-1.127$ & 1.230 & 0.907 & 0.043 & 780 \\
+\texttt{PM\_002.csv} & $-1.365$ & $-0.660$ & 0.688 & 0.998 & 0.014 & 819 \\
+\texttt{PM\_003.csv} & $0.188$  & $0.471$  & 0.752 & 1.095 & 0.043 & 828 \\
+\texttt{PM\_004.csv} & $1.377$  & $-1.111$ & 1.033 & 0.985 & 0.052 & 799 \\
+\texttt{PM\_005.csv} & $-1.837$ & $0.308$  & 0.844 & 1.274 & 0.057 & 790 \\
+\texttt{PM\_007.csv} & $-0.978$ & $0.381$  & 2.110 & 0.967 & 0.037 & 927 \\
+\texttt{PM\_008.csv} & $1.001$  & $-1.888$ & 0.617 & 1.023 & 1.691 & 920 \\
+\texttt{lowzone.csv} & $1.548$  & $1.075$  & 0.575 & 1.370 & 0.036 & 403 \\
+\texttt{take.csv}    & $0.831$  & $0.383$  & 1.745 & 0.841 & 0.032 & 858 \\
+\texttt{take1.csv}   & $0.216$  & $-1.009$ & 1.200 & 1.021 & 0.053 & 830 \\
+\midrule
+\textbf{Arena Summary} & \textbf{3.39~m} & \textbf{2.96~m} & \textbf{0.58--2.11} & \textbf{1.048 (mean)} & \textbf{0.014--0.057*} & \textbf{7,954} \\
+\bottomrule
+\end{tabularx}
+\caption{10-zone OptiTrack arena precision sweep (*excluding the boundary outlier of $1.691\text{ mm}$ jitter at \texttt{PM\_008}, $Z = -1.888\text{ m}$).}
+\label{tab:arena_sweep}
+\end{table}
+
+\begin{figure}[h!]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/capture_volume_precision.jpg}
+\caption{3D capture volume sample locations (left) and interpolated top-down floor precision heatmap (right) showing sub-millimeter core accuracy ($0.841\text{--}1.02\text{ mm}$) versus perimeter degradation ($1.27\text{--}1.37\text{ mm}$).}
+\label{fig:capture_volume_heatmap}
+\end{figure}
+
+\paragraph{Quantitative Core vs.\ Perimeter Correlations:} Splitting the 10 zones by horizontal radial distance from the arena origin ($r_{\text{floor}} = \sqrt{X^2 + Z^2}$) confirms strong geometric dependence:
+\begin{itemize}
+    \item \textbf{High-Overlap Core ($r_{\text{floor}} \le 1.5\text{ m}$, $n = 5$):} Mean triangulation error of \textbf{$0.966 \pm 0.098\text{ mm}$} and mean jitter of \textbf{$0.042\text{ mm}$}, peaking at $0.841\text{ mm}$ (\texttt{take.csv}).
+    \item \textbf{Outer Perimeter ($r_{\text{floor}} > 1.5\text{ m}$, $n = 5$):} Mean error rises by \textbf{+17.0\%} to \textbf{$1.130 \pm 0.179\text{ mm}$}, with severe corner degradation at \texttt{lowzone.csv} ($1.370\text{ mm}$) and boundary jitter spiking to $1.691\text{ mm}$ at \texttt{PM\_008} ($Z = -1.888\text{ m}$).
+    \item \textbf{Elevation Advantage ($r = -0.600$):} Across all 10 zones, marker error correlates negatively with height ($r = -0.600$) and positively with radial distance ($r = +0.401$). Overhead truss-mounted cameras deliver optimal ray intersection geometry between $1.0\text{ m}$ and $2.1\text{ m}$---matching the Unitree~G1 torso and head heights---while losing overlap near the floor ($< 0.65\text{ m}$).
+\end{itemize}
+
+\subsection{Unitree G1 Active Workspace Envelope}
+Positioning the Unitree~G1 inside the central high-overlap core keeps all four rigid bodies well clear of perimeter distortion. Table~\ref{tab:capture_volume} summarizes the active 3D bounding volume traversed during the P1 benchmarks alongside the resulting in-volume precision.
+
+\begin{table}[h!]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{4.0cm} >{\centering\arraybackslash}p{3.8cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Volume / Precision Metric} & \textbf{Measured Value} & \textbf{Notes / Scope} \\
+\midrule
+8-Camera Calibration Residual & \textbf{0.90~mm} (mean) & Full arena wanding at 120~Hz, 250~$\mu$s exposure. \\
+Static Active Envelope ($X \times Y \times Z$) & $0.463 \times 0.140 \times 0.722\text{ m}$ & Swept volume $0.047\text{ m}^3$; $Z \in [0.634, 1.355]\text{ m}$. \\
+Dynamic Active Envelope ($X \times Y \times Z$) & $0.746 \times 0.285 \times 0.749\text{ m}$ & Swept volume $0.159\text{ m}^3$; $X \in [0.018, 0.765]$, $Y \in [-0.070, 0.214]$, $Z \in [0.610, 1.359]\text{ m}$. \\
+In-Volume Static Repeatability & \textbf{0.0129--0.0602~mm} (3D RMS) & Uniform sub-0.07~mm precision from wrist ($0.63\text{ m}$) to head ($1.35\text{ m}$). \\
+In-Volume Dynamic Scale Precision & \textbf{0.7069~mm} (SD) & \texttt{Front} $\leftrightarrow$ \texttt{Head\_marker} ($354.41\text{ mm}$) across full dynamic motion. \\
+\bottomrule
+\end{tabularx}
+\caption{Active Unitree~G1 workspace envelope and in-volume spatial precision.}
+\label{tab:capture_volume}
+\end{table}
+
+% =========================================================================
+% SECTION 6.7: WP1 KPI VERIFICATION SUMMARY
+% =========================================================================
+\section{WP1 KPI Verification Summary}
+Table~\ref{tab:wp1_kpi_summary} consolidates every WP1 Key Performance Indicator against its verified empirical measurement. All optical, transport, and mechanical rigidity metrics testable without a powered Unitree~G1 passed with wide engineering margins, validating the instrumentation layer for single-session live \texttt{/lowstate} integration (Chapter~7).
+
+\begin{table}[h!]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.22}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{3.4cm} >{\centering\arraybackslash}p{2.2cm} >{\centering\arraybackslash}p{3.1cm} >{\centering\arraybackslash}p{1.7cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{WP1 KPI} & \textbf{Target} & \textbf{Measured Result} & \textbf{Status} & \textbf{Margin / Notes} \\
+\midrule
+Streaming Rate & 120.0~Hz & 119.86--120.09~Hz & \textbf{PASS} & Locked to camera shutter. \\
+Frame Loss & 0 drops & 0 drops (7,243 frames) & \textbf{PASS} & 0.00\% UDP Unicast loss. \\
+Transport p99 Jitter & $< 15.0\text{ ms}$ & 9.01--12.45~ms & \textbf{PASS} & 0 stalls in dynamic run. \\
+Static 3D Pos.\ RMS & $< 0.50\text{ mm}$ & 0.0129--0.0602~mm & \textbf{PASS} & $8.3\times$--$38.8\times$ better than target. \\
+Static Rot.\ RMS & $< 0.50^\circ$ & 0.0111--0.1714$^\circ$ & \textbf{PASS} & $2.9\times$--$45.0\times$ better than target. \\
+Dynamic Torso Rigidity & $< 1.00\text{ mm}$ SD & 0.7069~mm SD & \textbf{PASS} & 4-marker swap immunity confirmed. \\
+Arena Core Precision & $\approx 1.0\text{ mm}$ & $0.966 \pm 0.098\text{ mm}$ & \textbf{PASS} & Validated across $r \le 1.5\text{ m}$ core. \\
+Live \texttt{/lowstate} Sync & $< 5\text{ mm}$, $< 25\text{ ms}$ & G1 unpowered & \textbf{READY} & Scripts \& protocol ready in Ch.~7. \\
+\bottomrule
+\end{tabularx}
+\caption{Master WP1 Key Performance Indicator verification matrix.}
+\label{tab:wp1_kpi_summary}
+\end{table}

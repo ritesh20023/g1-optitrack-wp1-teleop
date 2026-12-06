@@ -1,0 +1,166 @@
+\chapter{Software Architecture, NatNet--ROS~2 Bridge, and Benchmarking Suite}
+\label{ch:software}
+
+This chapter details the custom software stack engineered inside Ubuntu~22.04 (WSL2) to ingest 120~Hz binary telemetry from OptiTrack Motive~2.2, publish standards-compliant ROS~2 Humble pose streams and \texttt{TF2} transforms, visualize live rigid-body motion in RViz2, and record stall-free benchmark datasets.
+
+% =========================================================================
+% SECTION 4.1: WORKSPACE LAYOUT AND MODULAR DATAFLOW
+% =========================================================================
+\section{Software Pipeline Architecture and Workspace Layout}
+\label{sec:ch4_layout}
+
+To isolate real-time UDP packet parsing from visualization and disk I/O latency, the WP1 software stack is partitioned into three decoupled processes communicating strictly over CycloneDDS: (1) the NatNet-to-ROS~2 transport bridge, (2) the RViz2 visual debugger, and (3) the two-phase RAM-buffered telemetry logger. Listing~\ref{lst:ch4_tree} documents the canonical workspace layout under \texttt{\textasciitilde/wp1\_natnet}.
+
+\begin{lstlisting}[breaklines=true, caption={Canonical WP1 software directory layout inside WSL2 (\texttt{\textasciitilde/wp1\_natnet}).}, label={lst:ch4_tree}]
+~/wp1_natnet/
+|-- NatNetClient.py            # OptiTrack NatNet SDK 4.5.1 Unicast UDP client
+|-- natnet_ros2_bridge.py      # Real-time 120 Hz ROS 2 publisher & TF2 broadcaster
+|-- wp1_instrument_bench.py    # Two-phase RAM-buffered CSV/JSON benchmark logger
+|-- verify_p1_metrics.py       # Offline P1 forensic verifier (Appendix C)
+|-- plot_heatmap.py            # 10-zone arena spatial precision heatmap generator
+|-- config/
+|   |-- wp1_view.rviz     # Pre-configured RViz2 layout (Z-Up, BEST_EFFORT)
+|   `-- cyclonedds_g1.xml      # Phase P2 unicast peer template (Chapter 7)
+`-- urdf/
+    `-- g1_29dof.urdf          # Unitree G1 visual mesh overlay for RViz2
+\end{lstlisting}
+
+% =========================================================================
+% SECTION 4.2: NATNET-TO-ROS 2 BRIDGE DESIGN
+% =========================================================================
+\section{NatNet SDK~4.5.1 Unicast Bridge Implementation}
+\label{sec:ch4_bridge}
+
+The core ingestion node, \texttt{natnet\_ros2\_bridge.py}, wraps the official OptiTrack NatNet SDK~4.5.1 Python client inside an \texttt{rclpy.node.Node} process. Its architecture enforces four deterministic real-time invariants:
+
+\begin{itemize}
+    \item \textbf{Explicit Unicast Socket Binding:} The client initializes with \texttt{use\_multicast = False}, targeting server IP \texttt{10.8.9.191} over UDP Command port \texttt{1510} and Data port \texttt{1511}. On startup, a \texttt{NAT\_REQUEST\_MODELDEF} handshake queries Motive's active asset table to map integer rigid-body IDs dynamically to their canonical string names (\texttt{Front}, \texttt{Head\_marker}, \texttt{Left\_hand}, \texttt{Right\_hand}).
+    \item \textbf{Single-Timestamp Frame Coherence:} Upon receiving a new Motive frame callback, the bridge captures a single ROS~2 clock timestamp (\texttt{self.get\_clock().now().to\_msg()}) and applies that identical \texttt{header.stamp} to all four rigid-body messages and \texttt{TF2} transforms extracted from the packet. Downstream inter-body baseline calculations (such as torso-to-head rigidity and inter-wrist proximity) can therefore perform exact integer inner joins on \texttt{stamp\_ns} with zero interpolation skew.
+    \item \textbf{Native REP-103 Z-Up Pass-Through:} Because Motive~2.2 is configured to stream directly in right-handed \textbf{Z-Up} coordinates (Chapter~\ref{ch:onboarding}), the bridge performs zero ad-hoc coordinate axis permutations in Python. Positions $(x, y, z)$ in meters and unit quaternions $(q_x, q_y, q_z, q_w)$ are validated for finite floating-point values and unit norm before publishing.
+    \item \textbf{Tracking-Valid Gate and Rate Diagnostics:} Each rigid-body struct in the NatNet payload carries a hardware \texttt{tracking\_valid} boolean. Invalid frames are counted and excluded from TF broadcasting (or flagged for downstream hold/gate logic), while a non-blocking 1~Hz status timer reports active body count, achieved frequency, and dropped-frame counters without stalling the 120~Hz receiver thread.
+\end{itemize}
+
+% =========================================================================
+% SECTION 4.3: ROS 2 TOPIC CONTRACT, TF2 TREE, AND QOS POLICY
+% =========================================================================
+\section{ROS~2 Topic Contract, TF2 Tree, and QoS Policy}
+\label{sec:ch4_ros2_contract}
+
+Table~\ref{tab:ch4_topics} defines the complete ROS~2 Humble interface exposed by \texttt{natnet\_ros2\_bridge.py}. Every downstream consumer---including the WP1 benchmark logger, RViz2 displays, \texttt{ros2 bag} recorders, and future Phase~P2 Unitree~G1 teleoperation retargeting nodes---must adhere to this exact topic and QoS contract.
+
+\begin{table}[ht!]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.24}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{4.2cm} >{\raggedright\arraybackslash}p{3.8cm} >{\centering\arraybackslash}p{1.6cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{ROS~2 Topic} & \textbf{Message Type} & \textbf{Rate} & \textbf{QoS Profile \& Frame Semantics} \\
+\midrule
+{\scriptsize\texttt{/\allowbreak optitrack/\allowbreak Front/\allowbreak pose}} & {\scriptsize\texttt{geometry\_msgs/\allowbreak msg/\allowbreak PoseStamped}} & 120~Hz & \texttt{BEST\_EFFORT}, \texttt{VOLATILE}, depth~20; torso frame in \texttt{optitrack\_world}. \\
+{\scriptsize\texttt{/\allowbreak optitrack/\allowbreak Head\_marker/\allowbreak pose}} & {\scriptsize\texttt{geometry\_msgs/\allowbreak msg/\allowbreak PoseStamped}} & 120~Hz & \texttt{BEST\_EFFORT}, \texttt{VOLATILE}, depth~20; crown frame in \texttt{optitrack\_world}. \\
+{\scriptsize\texttt{/\allowbreak optitrack/\allowbreak Left\_hand/\allowbreak pose}} & {\scriptsize\texttt{geometry\_msgs/\allowbreak msg/\allowbreak PoseStamped}} & 120~Hz & \texttt{BEST\_EFFORT}, \texttt{VOLATILE}, depth~20; left-wrist frame in \texttt{optitrack\_world}. \\
+{\scriptsize\texttt{/\allowbreak optitrack/\allowbreak Right\_hand/\allowbreak pose}} & {\scriptsize\texttt{geometry\_msgs/\allowbreak msg/\allowbreak PoseStamped}} & 120~Hz & \texttt{BEST\_EFFORT}, \texttt{VOLATILE}, depth~20; right-wrist frame in \texttt{optitrack\_world}. \\
+{\scriptsize\texttt{/tf}} & {\scriptsize\texttt{tf2\_msgs/\allowbreak msg/\allowbreak TFMessage}} & 120~Hz & Dynamic transforms \texttt{optitrack\_world} $\rightarrow$ all 4 rigid-body child frames. \\
+\bottomrule
+\end{tabularx}
+\caption{WP1 ROS~2 Humble topic contract, message schemas, and QoS parameters.}
+\label{tab:ch4_topics}
+\end{table}
+
+\subsection{Why SensorDataQoS (\texttt{BEST\_EFFORT}) Is Mandatory}
+At 120~Hz ($8.33\text{ ms}$ period), TCP-like retransmission of stale motion-capture packets under a \texttt{RELIABLE} DDS policy introduces head-of-line blocking and burst latency spikes that destabilize closed-loop robot controllers. The bridge therefore instantiates publishers using ROS~2 Humble's sensor-data profile (\texttt{ReliabilityPolicy.BEST\_EFFORT}, \texttt{DurabilityPolicy.VOLATILE}, \texttt{HistoryPolicy.\allowbreak KEEP\_LAST}, \texttt{depth=20}). Under DDS QoS request-versus-offered compatibility rules, a \texttt{BEST\_EFFORT} publisher cannot match a \texttt{RELIABLE} subscriber; consequently, all custom subscribers, RViz2 Pose displays, and \texttt{ros2 bag} overrides must explicitly request \texttt{BEST\_EFFORT} reliability (Listing~\ref{lst:ch4_qos}).
+
+\begin{lstlisting}[language=Python, breaklines=true, caption={Canonical \texttt{rclpy} SensorDataQoS definition shared by the WP1 bridge and subscribers.}, label={lst:ch4_qos}]
+from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy, DurabilityPolicy
+
+WP1_SENSOR_QOS = QoSProfile(
+    reliability=ReliabilityPolicy.BEST_EFFORT,
+    durability=DurabilityPolicy.VOLATILE,
+    history=HistoryPolicy.KEEP_LAST,
+    depth=20,
+)
+\end{lstlisting}
+
+% =========================================================================
+% SECTION 4.4: LIVE RVIZ2 VISUALIZATION AND TF2 VERIFICATION
+% =========================================================================
+\section{Live RViz2 Visualization and Frame Verification via WSLg}
+\label{sec:ch4_rviz}
+
+Visual debugging runs natively inside Ubuntu~22.04 through WSLg using the saved layout \texttt{wp1\_view.rviz} (launched via the \texttt{rviz\_wp1} alias). The configuration locks \textbf{Global Options $\rightarrow$ Fixed Frame} to \texttt{optitrack\_world}, renders a $1\text{ m}$ reference floor grid at $z = 0$, loads the Unitree~G1 URDF model, and subscribes to \texttt{/tf} plus all four \texttt{PoseStamped} topics with \textbf{Reliability Policy = Best Effort}.
+
+Live end-to-end verification of the NatNet-to-ROS~2 bridge and \texttt{REP-103} Z-Up alignment is confirmed visually in RViz2 (Figure~\ref{fig:rviz2_g1_live_tf}), where all four tracked rigid-body frames align with the Unitree~G1 URDF model.
+
+\begin{figure}[ht!]
+    \centering
+    \includegraphics[width=0.88\textwidth,height=8.5cm,keepaspectratio]{figures/rviz2_g1_live_tf.jpg}
+    \caption{Live RViz2 visualization (running via WSLg on Ubuntu~22.04) displaying the Unitree~G1 URDF model and real-time 120~Hz TF axes for \texttt{Head\_marker}, \texttt{Front}, \texttt{Left\_hand}, and \texttt{Right\_hand} in the Z-Up \texttt{optitrack\_world} frame.}
+    \label{fig:rviz2_g1_live_tf}
+\end{figure}
+
+During live inspection, operators verify three geometric invariants directly in the viewport:
+\begin{enumerate}
+    \item \textbf{Vertical Polarity:} Blue $+Z$ axes point vertically upward on all four rigid bodies, with \texttt{Front} hovering near $z \approx 1.02\text{ m}$ and \texttt{Head\_marker} near $z \approx 1.35\text{ m}$.
+    \item \textbf{Handedness Consistency:} Moving the robot's physical left or right wrist translates the corresponding RViz2 triad in the exact same real-world direction without mirror inversion.
+    \item \textbf{Zero Visual Lag or Flicker:} Rapid arm sweeps produce smooth continuous triad trajectories with no persistent freeze frames or axis inversions.
+\end{enumerate}
+
+% =========================================================================
+% SECTION 4.5: TWO-PHASE RAM-BUFFERED TELEMETRY BENCHMARKING SUITE
+% =========================================================================
+\section{Two-Phase RAM-Buffered Telemetry Benchmarking Suite}
+\label{sec:ch4_logger}
+
+Early WP1 logging prototypes flushed CSV rows directly to the Windows filesystem (\texttt{/mnt/c/Users/Mollia Lab/Downloads/wp1\_data}) inside the 120~Hz ROS~2 subscription callback. Because cross-OS writes traverse WSL2's 9P/DrvFs protocol bridge, per-frame file syscalls introduced intermittent callback stalls exceeding $25\text{ ms}$ (Chapter~\ref{ch:challenges}, Issue~12).
+
+To guarantee instrumentation fidelity without perturbing the transport layer being measured, \texttt{wp1\_instrument\_bench.py} implements a strict \textbf{two-phase RAM-buffered architecture}:
+
+\begin{itemize}
+    \item \textbf{Phase 1 -- Lock-Free In-Memory Capture:} During the timed capture window (default $30.0\text{ s}$, $\approx 14,472$--$14,499$ total rows across 4 bodies), each \texttt{BEST\_EFFORT} subscription callback immediately samples the monotonic high-resolution clock \texttt{time.perf\_counter()} and appends a flat 10-element tuple \texttt{(body, rx\_mono\_s, stamp\_ns, x, y, z, qx, qy, qz, qw)} to an in-RAM Python list. Zero disk I/O, JSON serialization, or plotting occurs while the capture timer is active.
+    \item \textbf{Phase 2 -- Atomic Post-Run Flush and Automated KPI Computation:} Only after spinning terminates does the script write the complete raw CSV atomically to the Windows output directory, compute per-body timing quantiles ($\Delta t$ mean, std, p95, p99, max, stall count $>15\text{ ms}$), 3D positional RMS, hemisphere-aligned geodesic rotational RMS, and synchronized inter-body baselines (\texttt{stamp\_ns} inner join), and export the machine-readable \texttt{\_summary.json} manifest (Appendix~\ref{app:data_dict}).
+\end{itemize}
+
+Listing~\ref{lst:ch4_bench_core} illustrates the decoupled callback and post-run flush pattern that eliminated logging-induced stalls completely (achieving 0 stalls $>15\text{ ms}$ and $\Delta t_{\max} = 13.47\text{ ms}$ across 3,625 frames/body in the dynamic benchmark).
+
+\begin{lstlisting}[language=Python, breaklines=true, caption={Core two-phase RAM-buffered callback and post-run export pattern in \texttt{wp1\_instrument\_bench.py}.}, label={lst:ch4_bench_core}]
+import csv
+import time
+from geometry_msgs.msg import PoseStamped
+from rclpy.node import Node
+
+class WP1BenchLogger(Node):
+    def __init__(self, bodies, sensor_qos):
+        super().__init__("wp1_instrument_bench")
+        self.buffer = []  # Phase 1: Pure RAM list (zero disk I/O in callback)
+        for name in bodies:
+            self.create_subscription(
+                PoseStamped,
+                f"/optitrack/{name}/pose",
+                lambda msg, b=name: self._on_pose(b, msg),
+                sensor_qos,
+            )
+
+    def _on_pose(self, body_name: str, msg: PoseStamped):
+        rx_mono = time.perf_counter()
+        stamp_ns = msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
+        p, q = msg.pose.position, msg.pose.orientation
+        self.buffer.append(
+            (body_name, rx_mono, stamp_ns, p.x, p.y, p.z, q.x, q.y, q.z, q.w)
+        )
+
+    def flush_to_csv(self, csv_path: str):
+        # Phase 2: Atomic post-run export to Windows /mnt/c/ mount
+        cols = ["body", "rx_mono_s", "stamp_ns", "x", "y", "z", "qx", "qy", "qz", "qw"]
+        with open(csv_path, "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(cols)
+            writer.writerows(self.buffer)
+\end{lstlisting}
+
+% =========================================================================
+% SECTION 4.6: SOFTWARE VERIFICATION SUMMARY
+% =========================================================================
+\section{Software Stack Readiness Summary}
+\label{sec:ch4_summary}
+
+With the Unicast NatNet~4.5.1 bridge, \texttt{BEST\_EFFORT} CycloneDDS interface, RViz2 visual debugger, and two-phase RAM-buffered logger validated end-to-end, the WP1 software stack satisfies all functional prerequisites for quantitative optical characterization. Chapter~\ref{ch:challenges} documents the 13 engineering bottlenecks encountered and resolved during commissioning, and Chapter~\ref{ch:results} presents the empirical transport, noise-floor, rigidity, spatial-precision, and safety-gate verification results produced by this pipeline.

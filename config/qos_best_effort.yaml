@@ -1,0 +1,16 @@
+/optitrack/Front/pose:
+  reliability: best_effort
+  history: keep_last
+  depth: 20
+/optitrack/Head_marker/pose:
+  reliability: best_effort
+  history: keep_last
+  depth: 20
+/optitrack/Left_hand/pose:
+  reliability: best_effort
+  history: keep_last
+  depth: 20
+/optitrack/Right_hand/pose:
+  reliability: best_effort
+  history: keep_last
+  depth: 20
