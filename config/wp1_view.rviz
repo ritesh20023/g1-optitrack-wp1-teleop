@@ -1,0 +1,104 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+  - Class: rviz_common/Views
+    Name: Views
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Enabled: true
+      Name: Grid
+      Plane: XY
+      Plane Cell Count: 10
+      Cell Size: 1
+      Reference Frame: <Fixed Frame>
+    - Class: rviz_default_plugins/RobotModel
+      Alpha: 1
+      Collision Enabled: false
+      Description File: ""
+      Description Source: Topic
+      Description Topic:
+        Depth: 5
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /robot_description
+      Enabled: true
+      Links:
+        All Links Enabled: true
+      Name: Unitree G1 (RobotModel)
+      TF Prefix: ""
+      Update Interval: 0
+      Visual Enabled: true
+    - Class: rviz_default_plugins/TF
+      Enabled: true
+      Name: TF
+      Show Axes: true
+      Show Names: true
+      Frame Timeout: 15
+      Marker Scale: 0.3
+    - Class: rviz_default_plugins/Pose
+      Enabled: true
+      Name: Front
+      Shape: Axes
+      Axes Length: 0.25
+      Axes Radius: 0.02
+      Topic:
+        Depth: 20
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Best Effort
+        Value: /optitrack/Front/pose
+    - Class: rviz_default_plugins/Pose
+      Enabled: true
+      Name: Head_marker
+      Shape: Axes
+      Axes Length: 0.25
+      Axes Radius: 0.02
+      Topic:
+        Depth: 20
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Best Effort
+        Value: /optitrack/Head_marker/pose
+    - Class: rviz_default_plugins/Pose
+      Enabled: true
+      Name: Left_hand
+      Shape: Axes
+      Axes Length: 0.25
+      Axes Radius: 0.02
+      Topic:
+        Depth: 20
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Best Effort
+        Value: /optitrack/Left_hand/pose
+    - Class: rviz_default_plugins/Pose
+      Enabled: true
+      Name: Right_hand
+      Shape: Axes
+      Axes Length: 0.25
+      Axes Radius: 0.02
+      Topic:
+        Depth: 20
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Best Effort
+        Value: /optitrack/Right_hand/pose
+  Global Options:
+    Background Color: 48; 48; 48
+    Fixed Frame: world
+    Frame Rate: 30
+  Name: root
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 3.5
+      Focal Point:
+        X: 0
+        Y: 0
+        Z: 1.0
+      Name: Current View
+      Pitch: 0.35
+      Yaw: 0.75
